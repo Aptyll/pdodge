@@ -123,7 +123,8 @@
     </div>
     <div class="pd-help">
       <kbd>WASD / ARROWS</kbd><span>Move</span>
-      <kbd>SPACE / SHIFT</kbd><span>Dash</span>
+      <kbd>SPACE</kbd><span>Dash</span>
+      <kbd>SHIFT (HOLD)</kbd><span>Grapple a post</span>
       <kbd>R</kbd><span data-restart-label>Restart</span>
       <kbd>ESC</kbd><span>Pause</span>
     </div>

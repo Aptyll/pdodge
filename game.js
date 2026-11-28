@@ -56,7 +56,7 @@ window.addEventListener('keydown', (e) => {
   if (MOVE_KEYS[e.code] || e.code === 'Space') e.preventDefault();
   if (e.repeat) return;
   keys.add(e.code);
-  if (e.code === 'Space' || e.code === 'ShiftLeft' || e.code === 'ShiftRight') dashQueued = true;
+  if (e.code === 'Space') dashQueued = true;           // Shift is the grapple (movement.js)
   if (e.code === 'KeyR') respawnQueued = true;
 });
 window.addEventListener('keyup', (e) => keys.delete(e.code));
@@ -106,6 +106,7 @@ function writeSave() {
 const game = {
   state: 'play',          // play | dead
   stateTime: 0,
+  clock: 0,               // simulation time, drives props like wind
   world: null,
   hero: null,
   particles: [],
@@ -147,7 +148,7 @@ function spawnHero() {
   game.hero = {
     x: b.x, y: b.y + 46, vx: 0, vy: 0,
     dirX: 0, dirY: 1,
-    dash: 0, cooldown: 0,
+    dash: 0, cooldown: 0, flow: 0, rope: null,
     hp: TUNE.maxHp, hurt: TUNE.spawnGrace,
   };
   game.trail = [];
@@ -247,8 +248,11 @@ function moveHero(hero, dt) {
       if (!c) continue;
       hero.x += c.nx * c.depth;
       hero.y += c.ny * c.depth;
-      const into = hero.vx * c.nx + hero.vy * c.ny;
-      if (into < 0) { hero.vx -= into * c.nx; hero.vy -= into * c.ny; }
+      if (b.bouncy) Movement.spring(hero, c);
+      else {
+        const into = hero.vx * c.nx + hero.vy * c.ny;
+        if (into < 0) { hero.vx -= into * c.nx; hero.vy -= into * c.ny; }
+      }
       moved = true;
     }
     if (!moved) break;
@@ -297,6 +301,8 @@ function particleActive(p) {
 function update(dt) {
   const hero = game.hero;
   game.stateTime += dt;
+  game.clock += dt;
+  Movement.tick(dt);
   game.shake = Math.max(0, game.shake - dt * 3);
   game.flash = Math.max(0, game.flash - dt * 2.5);
   if (game.banner) game.banner.t += dt;
@@ -337,13 +343,12 @@ function update(dt) {
         // keep some momentum coming out of a dash
         hero.vx *= 0.5; hero.vy *= 0.5;
       }
-    } else {
-      hero.vx += ix * TUNE.accel * dt;
-      hero.vy += iy * TUNE.accel * dt;
-      const f = Math.exp(-TUNE.friction * dt);
-      hero.vx *= f; hero.vy *= f;
     }
+    const env = Movement.before(hero, dt, game.clock);
+    if (hero.dash <= 0) Movement.integrate(hero, dt, ix, iy, env);
+    hero.flow = Math.max(0, hero.flow - dt);
     moveHero(hero, dt);
+    Movement.after(hero, dt);
 
     const r = regionAt(hero.x, hero.y);
     if (r && r !== game.region) enterRegion(r);
@@ -486,9 +491,9 @@ function drawSlab(b) {
   fillPoly(b.pts);
   ctx.fillStyle = '#0a1120';
   ctx.fill();
-  ctx.strokeStyle = b.pen ? b.accent : 'rgba(140,175,235,0.12)';
+  ctx.strokeStyle = b.pen || b.bouncy ? b.accent : 'rgba(140,175,235,0.12)';
   ctx.globalAlpha = b.pen ? 0.45 : 1;
-  ctx.lineWidth = 1.5;
+  ctx.lineWidth = b.bouncy ? 3 : 1.5;
   ctx.stroke();
   ctx.globalAlpha = 1;
 
@@ -557,9 +562,11 @@ function drawWorld(off) {
   ctx.translate(off.x, off.y);
   ctx.scale(z, z);
 
+  const t = performance.now() / 1000, view = { x0: vx0, y0: vy0, x1: vx1, y1: vy1 };
+  Movement.drawGround(ctx, view, game.clock);
   for (const b of grid.query(vx0 - 30, vy0 - 30, vx1 + 30, vy1 + 30)) drawSlab(b);
+  Movement.drawObjects(ctx, view, t, hero);
 
-  const t = performance.now() / 1000;
   for (const b of beacons) if (onScreen(b.x, b.y, 200)) drawBeacon(b, t);
 
   // enemies
@@ -751,6 +758,22 @@ function drawBars() {
   ctx.font = `700 9px ${FONT}`;
   ctx.textAlign = 'center';
   ctx.fillText('SPACE', kx + ks / 2, ky + ks + 9);
+
+  // grapple key: lit when a post is in reach or you're swinging
+  const gx = kx + ks + 12, live = game.state === 'play' && (hero.rope || Movement.target);
+  ctx.globalAlpha = live ? 1 : 0.35;
+  ctx.fillStyle = HUD_TEAL;
+  ctx.fillRect(gx, ky, ks, ks);
+  ctx.strokeStyle = ctx.fillStyle = '#0f172b';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(gx + 9, ky + 25); ctx.lineTo(gx + 23, ky + 11);
+  ctx.stroke();
+  diamondAt(gx + 24, ky + 10, 4);
+  ctx.fill();
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = 'rgba(200,220,255,0.75)';
+  ctx.fillText('SHIFT', gx + ks / 2, ky + ks + 9);
 }
 
 // Region and beacon count, top center.

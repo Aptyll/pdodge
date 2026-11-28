@@ -307,6 +307,104 @@ const DETAIL = {
   storm:   pillars,
 };
 
+// --- movement props ----------------------------------------------------------
+// Things in the world that move you. Every prop has a center (cx, cy) and a
+// bounding box (x, y, w, h) for the grid. Types:
+//   pad      boost pad: launches you along `ang`
+//   bumper   round spring: you rebound off it, faster
+//   post     grapple post: hold Shift near it to swing, release to fling
+//   orb      dash orb: touching it recharges your dash
+//   current  water lane (axis-aligned box) pushing along `ang`
+//   wind     circular gust zone whose direction turns slowly
+//   ice      slick patch (polygon): almost no friction
+// The mix differs per region so each place moves differently.
+
+const PROP_MIX = {
+  ember:   { pad: 9, post: 5, bumper: 4, orb: 6, ice: 2 },
+  current: { pad: 6, post: 3, orb: 6, current: true },
+  bloom:   { pad: 4, bumper: 16, orb: 6 },
+  hunt:    { pad: 8, post: 14, orb: 8 },
+  storm:   { pad: 4, post: 10, orb: 6, ice: 6, wind: 5 },
+};
+
+function boxAround(p, rx, ry = rx) {
+  return Object.assign(p, { x: p.cx - rx, y: p.cy - ry, w: rx * 2, h: ry * 2 });
+}
+
+function buildProps(rng, { hitsBlock, safe, pens }) {
+  const props = [];
+  const clearOf = (x, y, r, avoidSafe = 0) =>
+    !hitsBlock(x, y, r) &&
+    !pens.some(pn => circleHitsRect(x, y, r + 60, pn.box)) &&
+    !safe.some(z => Math.hypot(x - z.x, y - z.y) < z.r * avoidSafe) &&
+    !props.some(o => o.type !== 'current' && o.type !== 'wind' && Math.hypot(x - o.cx, y - o.cy) < r + 90);
+  function place(R, r, avoidSafe, make) {
+    for (let tries = 0; tries < 200; tries++) {
+      const x = R.x + 150 + rng() * (R.w - 300), y = R.y + 150 + rng() * (R.h - 300);
+      if (!clearOf(x, y, r, avoidSafe)) continue;
+      const p = make(x, y);
+      if (p) { props.push(p); return p; }
+    }
+    return null;
+  }
+  for (const r of REGIONS) {
+    const R = regionRect(r), mix = PROP_MIX[r.id];
+
+    // water lanes between Current's river banks, alternating direction
+    if (mix.current) {
+      const rows = 6, band = 210;
+      for (let i = 0; i < rows - 1; i++) {
+        const cy = R.y + (i + 1) * R.h / rows;
+        const ang = i % 2 ? Math.PI : 0;
+        props.push(boxAround({ type: 'current', cx: R.x + R.w / 2, cy, ang, strength: 1500 }, R.w / 2 - 20, band / 2));
+      }
+    }
+
+    for (let i = 0; i < (mix.pad || 0); i++) {
+      place(R, 50, 0.6, (x, y) => {
+        let ang = rng() * TAU;
+        if (r.id === 'hunt') ang = Math.floor(rng() * 4) * Math.PI / 2;
+        if (r.id === 'current') {
+          const lane = props.find(p => p.type === 'current' && Math.abs(y - p.cy) < p.h / 2);
+          if (!lane) return null;
+          ang = lane.ang;
+        }
+        return boxAround({ type: 'pad', cx: x, cy: y, ang, t: 0 }, 50);
+      });
+    }
+    for (let i = 0; i < (mix.post || 0); i++) {
+      place(R, 40, 0.5, (x, y) => boxAround({ type: 'post', cx: x, cy: y }, 16));
+    }
+    for (let i = 0; i < (mix.bumper || 0); i++) {
+      const rad = 28 + rng() * 22;
+      place(R, rad + 30, 0.7, (x, y) => boxAround({ type: 'bumper', cx: x, cy: y, r: rad, hit: 0 }, rad));
+    }
+    for (let i = 0; i < (mix.orb || 0); i++) {
+      place(R, 30, 0.4, (x, y) => boxAround({ type: 'orb', cx: x, cy: y, t: 0 }, 14));
+    }
+    for (let i = 0; i < (mix.ice || 0); i++) {
+      const pw = 300 + rng() * 380, ph = 160 + rng() * 160;
+      for (let tries = 0; tries < 60; tries++) {
+        const x = R.x + 400 + rng() * (R.w - 800), y = R.y + 400 + rng() * (R.h - 800);
+        if (safe.some(z => Math.hypot(x - z.x, y - z.y) < z.r)) continue;
+        const shape = clockwise(rotatedRect(x, y, pw, ph, rng() * Math.PI));
+        props.push(Object.assign(shape, { type: 'ice', cx: x, cy: y }));
+        break;
+      }
+    }
+    for (let i = 0; i < (mix.wind || 0); i++) {
+      const rad = 480 + rng() * 260;
+      const x = R.x + rad * 0.6 + rng() * (R.w - rad * 1.2), y = R.y + rad * 0.6 + rng() * (R.h - rad * 1.2);
+      props.push(boxAround({ type: 'wind', cx: x, cy: y, r: rad, phase: rng() * TAU, turn: (rng() < 0.5 ? -1 : 1) * (0.12 + rng() * 0.1) }, rad));
+    }
+  }
+
+  // a pad just below the starting beacon, so the first thing you try is a launch
+  const start = BEACON_SPOTS.ember[0], E = regionRect(REGIONS[0]);
+  props.push(boxAround({ type: 'pad', cx: E.x + start[0] * REGION_SIZE, cy: E.y + start[1] * REGION_SIZE + 240, ang: Math.PI / 2, t: 0 }, 50));
+  return props;
+}
+
 // --- spatial grid so collision only checks nearby blocks --------------------
 
 function makeGrid(blocks, size = 256) {
@@ -411,7 +509,10 @@ function buildWorld() {
   for (const r of REGIONS) {
     const R = regionRect(r), pad = 90;
     const inner = { x: R.x + pad, y: R.y + pad, w: R.w - pad * 2, h: R.h - pad * 2 };
-    blocks.push(...DETAIL[r.id](rng, inner, fits));
+    const detail = DETAIL[r.id](rng, inner, fits);
+    // Bloom's stones are springy: you rebound off them instead of sliding
+    if (r.id === 'bloom') for (const b of detail) b.bouncy = rng() < 0.55;
+    blocks.push(...detail);
   }
 
   // everything becomes a clockwise polygon with crystals on it
@@ -435,6 +536,7 @@ function buildWorld() {
       if (avoidSafe && safe.some(z => Math.hypot(p.x - z.x, p.y - z.y) < z.r + 60)) continue;
       if (avoidSafe && pens.some(pn => circleHitsRect(p.x, p.y, p.r + 40, pn.box))) continue;
       if (hitsBlock(p.x, p.y, p.r + 2)) continue;
+      p.home = { x: p.x, y: p.y };
       return p;
     }
     return null;
@@ -453,5 +555,8 @@ function buildWorld() {
     }
   }
 
-  return { w: WORLD_SIZE, h: WORLD_SIZE, blocks, grid, beacons, gates, pens, particles };
+  const props = buildProps(rng, { hitsBlock, safe, pens, blocks });
+  const propGrid = makeGrid(props);
+
+  return { w: WORLD_SIZE, h: WORLD_SIZE, blocks, grid, beacons, gates, pens, particles, props, propGrid };
 }
