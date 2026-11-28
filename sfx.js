@@ -11,7 +11,9 @@
 //
 // Game events played automatically (window 'pdodge:*' events from game.js):
 //   dash -> dash, hit -> hit, death -> death, respawn -> spawn,
-//   beacon -> goal, region (first visit) -> discover, pause / resume.
+//   beacon -> goal, region (first visit) -> discover, pause / resume,
+//   boost -> boost, bounce -> bounce, grapple -> grapple, fling -> fling,
+//   orb -> pickup (chained orbs climb the scale).
 //
 // Output: if window.GameAudio (the music module) exists, sounds share its
 // AudioContext and go through GameAudio.sfxBus, which applies the SFX
@@ -249,6 +251,26 @@ const SFX = (() => {
       tone(b, dst, t, { type: 'sine', f: [220 * k, 880 * k], glide: 0.3, a: 0.04, d: 0.3, peak: 0.2 });
     },
 
+    // Grapple rope catches a post: a taut, springy thwip.
+    grapple(b, t, o) {
+      const k = jitter(0.04) * (o.pitch || 1);
+      const dst = b.out({ gain: o.gain ?? 1, pan: o.pan, wet: 0.15 });
+      hiss(b, dst, t, { filter: 'bandpass', q: 3, a: 0.003, d: 0.07, peak: 0.35,
+        freq: [[0, 1500 * k], [0.07, 5000 * k]] });
+      tone(b, dst, t + 0.02, { type: 'triangle', f: [420 * k, 640 * k], glide: 0.03, a: 0.002, d: 0.16, peak: 0.28 });
+      tone(b, dst, t + 0.02, { type: 'sine', f: 1280 * k, a: 0.001, d: 0.06, peak: 0.08 });
+    },
+
+    // Letting go of the rope: a whoosh that grows with exit speed.
+    // opts.strength 0..1.
+    fling(b, t, o) {
+      const s = clamp01(o.strength ?? 0.7);
+      const dst = b.out({ gain: (o.gain ?? 1) * (0.45 + s * 0.55), pan: o.pan, wet: 0.2 });
+      hiss(b, dst, t, { filter: 'bandpass', q: 1.4, a: 0.03, d: 0.3 + s * 0.15, peak: 0.6,
+        freq: [[0, 500], [0.12, 2200 + s * 2400], [0.45, 700]] });
+      tone(b, dst, t, { type: 'sine', f: [300, 520 + s * 300], glide: 0.12, a: 0.01, d: 0.22, peak: 0.14 });
+    },
+
     // Collecting something: two quick rising notes. opts.step (0, 1, 2...)
     // raises the pitch, so chained pickups climb a scale.
     pickup(b, t, o) {
@@ -365,7 +387,7 @@ const SFX = (() => {
 
   // Minimum seconds between two plays of the same sound, so a pile of
   // simultaneous events (twenty Strikers winding up) does not clip or blare.
-  const MIN_GAP = { impact: 0.08, windup: 0.09, ready: 0.1, click: 0.03, kill: 0.03, pickup: 0.03, shoot: 0.04 };
+  const MIN_GAP = { bounce: 0.06, boost: 0.08, grapple: 0.08, fling: 0.08, impact: 0.08, windup: 0.09, ready: 0.1, click: 0.03, kill: 0.03, pickup: 0.03, shoot: 0.04 };
 
   // --- context lifecycle ---------------------------------------------------
 
@@ -440,6 +462,23 @@ const SFX = (() => {
   on('respawn', () => api.play('spawn'));
   on('beacon', (d) => api.play('goal', { root: regionRoot(d.region) }));
   on('region', (d) => { if (d.first) api.play('discover', { root: regionRoot(d.id) }); });
+  // movement interactions
+  on('boost', () => api.play('boost'));
+  on('bounce', (d) => {
+    const k = clamp01(d.strength ?? 1);
+    if (k < 0.08) return;                                // grazing a springy slab
+    api.play('bounce', { gain: 0.45 + k * 0.55, pitch: 0.9 + k * 0.2 });
+  });
+  on('grapple', () => api.play('grapple'));
+  on('fling', (d) => api.play('fling', { strength: clamp01((d.speed || 0) / 1600) }));
+  // dash orbs: chained grabs climb the pickup scale, resetting after a pause
+  let orbStep = 0, orbAt = -Infinity;
+  on('orb', () => {
+    const now = performance.now();
+    orbStep = now - orbAt < 2500 ? orbStep + 1 : 0;
+    orbAt = now;
+    api.play('pickup', { step: orbStep });
+  });
   on('pause', () => api.play('pause'));
   on('resume', () => api.play('resume'));
 
