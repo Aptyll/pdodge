@@ -394,11 +394,14 @@ function update(dt) {
   game.glow = game.glow.map((c, i) => lerp(c, target[i], kg));
 
   // camera: ease toward a point slightly ahead of the hero
+  // and pull back a little at high speed so you can see where you're going
   if (game.state === 'play') {
     const tx = hero.x + hero.vx * 0.18, ty = hero.y + hero.vy * 0.18;
     const k = 1 - Math.exp(-dt * 6);
     game.cam.x = lerp(game.cam.x, tx, k);
     game.cam.y = lerp(game.cam.y, ty, k);
+    const fast = clamp((Math.hypot(hero.vx, hero.vy) - 450) / 900, 0, 1);
+    game.zoom = lerp(game.zoom, 1 - fast * 0.14, 1 - Math.exp(-dt * (fast > 0 ? 2 : 1.2)));
   }
 
   if (window.Bow) Bow.update(dt);         // bow, arrows and the class animation (bow.js)

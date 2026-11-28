@@ -338,6 +338,12 @@ function buildProps(rng, { hitsBlock, safe, pens }) {
     !pens.some(pn => circleHitsRect(x, y, r + 60, pn.box)) &&
     !safe.some(z => Math.hypot(x - z.x, y - z.y) < z.r * avoidSafe) &&
     !props.some(o => o.type !== 'current' && o.type !== 'wind' && Math.hypot(x - o.cx, y - o.cy) < r + 90);
+  // how far you can travel from (x, y) along `ang` before hitting a slab
+  const clearRun = (x, y, ang, max) => {
+    const c = Math.cos(ang), s = Math.sin(ang);
+    for (let d = 30; d <= max; d += 30) if (hitsBlock(x + c * d, y + s * d, 16)) return d;
+    return max;
+  };
   function place(R, r, avoidSafe, make) {
     for (let tries = 0; tries < 200; tries++) {
       const x = R.x + 150 + rng() * (R.w - 300), y = R.y + 150 + rng() * (R.h - 300);
@@ -362,13 +368,18 @@ function buildProps(rng, { hitsBlock, safe, pens }) {
 
     for (let i = 0; i < (mix.pad || 0); i++) {
       place(R, 50, 0.6, (x, y) => {
-        let ang = rng() * TAU;
-        if (r.id === 'hunt') ang = Math.floor(rng() * 4) * Math.PI / 2;
+        // a pad must launch you into open space, never straight into a wall
+        let options = [0, 1, 2, 3, 4, 5, 6, 7].map(k => k * Math.PI / 4 + rng() * 0.6);
+        if (r.id === 'hunt') options = [0, 1, 2, 3].map(k => k * Math.PI / 2);
         if (r.id === 'current') {
           const lane = props.find(p => p.type === 'current' && Math.abs(y - p.cy) < p.h / 2);
           if (!lane) return null;
-          ang = lane.ang;
+          options = [lane.ang];
         }
+        const need = r.id === 'hunt' ? 420 : 650;
+        const good = options.filter(a => clearRun(x, y, a, need) >= need);
+        if (!good.length) return null;
+        const ang = good[Math.floor(rng() * good.length)];
         return boxAround({ type: 'pad', cx: x, cy: y, ang, t: 0 }, 50);
       });
     }
@@ -399,9 +410,18 @@ function buildProps(rng, { hitsBlock, safe, pens }) {
     }
   }
 
-  // a pad just below the starting beacon, so the first thing you try is a launch
+  // a pad next to the starting beacon, so the first thing you try is a
+  // launch; it points down the longest open run nearby
   const start = BEACON_SPOTS.ember[0], E = regionRect(REGIONS[0]);
-  props.push(boxAround({ type: 'pad', cx: E.x + start[0] * REGION_SIZE, cy: E.y + start[1] * REGION_SIZE + 240, ang: Math.PI / 2, t: 0 }, 50));
+  const sx = E.x + start[0] * REGION_SIZE, sy = E.y + start[1] * REGION_SIZE;
+  let best = null;
+  for (let k = 0; k < 16; k++) {
+    const ang = k * Math.PI / 8, px = sx + Math.cos(ang) * 230, py = sy + Math.sin(ang) * 230;
+    if (hitsBlock(px, py, 60)) continue;
+    const run = clearRun(px, py, ang, 1800);
+    if (!best || run > best.run) best = { ang, px, py, run };
+  }
+  props.push(boxAround({ type: 'pad', cx: best.px, cy: best.py, ang: best.ang, t: 0 }, 50));
   return props;
 }
 

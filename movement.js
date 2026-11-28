@@ -14,19 +14,21 @@
 
 const MOVE = {
   padSpeed: 1050,       // a pad launches you at least this fast
-  padFlow: 0.75,
+  padFlow: 1.0,
   bumperMin: 760,       // rebound speed off a bumper, at least
   bumperGain: 1.08,
   springMin: 640,       // rebound speed off a springy slab, at least
-  bounceFlow: 0.5,
+  bounceFlow: 0.6,
   grappleRange: 330,
   grappleMinLen: 70,
   reel: 150,            // rope shortens this many px/s while you swing
   swingAssist: 750,     // push along the swing so it never stalls
   flingBoost: 1.1,
-  flingFlow: 0.7,
+  flingFlow: 0.9,
   flowFriction: 0.8,    // friction while flowing (normal is TUNE.friction)
-  overspeedFriction: 2.6,
+  flowBlend: 0.5,       // the last this-many seconds of flow ease back to normal friction
+  runTop: 430,          // about normal running speed
+  turnBrake: 1.8,       // extra acceleration when pressing against your motion
   maxSpeed: 1700,
   orbRecharge: 4,       // seconds until a used dash orb returns
   windStrength: 1200,
@@ -185,20 +187,31 @@ const Movement = {
   },
 
   // Friction and steering for this frame, given the environment.
+  //
+  // Normal running is the original crisp model: acceleration against strong
+  // friction. Only while FLOWING (after a pad, rebound or fling, or while
+  // swinging) does friction drop, and it blends back to normal over the last
+  // part of the flow instead of stopping you dead. Pressing against your
+  // motion brakes harder, so turnarounds feel sharp.
   integrate(hero, dt, ix, iy, env) {
-    const top = TUNE.accel / TUNE.friction;
     let ax = ix * TUNE.accel * env.accel, ay = iy * TUNE.accel * env.accel;
     const sp = Math.hypot(hero.vx, hero.vy);
-    // above running speed, input steers and brakes but never adds speed
-    if (sp > top) {
+    const flowing = hero.flow > 0 || hero.rope;
+    if (sp > 1 && (ax || ay)) {
       const along = (ax * hero.vx + ay * hero.vy) / sp;
-      if (along > 0) { ax -= along * hero.vx / sp; ay -= along * hero.vy / sp; }
+      if (along < 0) { ax *= MOVE.turnBrake; ay *= MOVE.turnBrake; }
+      // while flowing, input steers and brakes but never adds speed
+      else if (flowing && sp > MOVE.runTop) { ax -= along * hero.vx / sp; ay -= along * hero.vy / sp; }
     }
     hero.vx += ax * dt;
     hero.vy += ay * dt;
-    let fr = TUNE.friction * env.friction;
-    if (hero.flow > 0 || hero.rope) fr = Math.min(fr, MOVE.flowFriction);
-    else if (sp > top * 1.05) fr = Math.min(fr, MOVE.overspeedFriction);
+    const normal = TUNE.friction * env.friction;
+    let fr = normal;
+    if (hero.rope) fr = Math.min(normal, MOVE.flowFriction);
+    else if (hero.flow > 0) {
+      const k = Math.min(1, hero.flow / MOVE.flowBlend);   // 1 while flowing, easing to 0 at the end
+      fr = Math.min(normal, lerp(normal, MOVE.flowFriction, k));
+    }
     const f = Math.exp(-fr * dt);
     hero.vx *= f; hero.vy *= f;
     const s = Math.hypot(hero.vx, hero.vy);
