@@ -178,6 +178,7 @@ function buildLevel(level) {
     seenIntros.add(level);
     startIntro(spec.intro);
   }
+  if (game.state === 'play') SFX.play('spawn');
 }
 
 // Cinematic intro for a new particle kind: a ~2 second scripted scene in the
@@ -320,6 +321,7 @@ function updateFx(dt) {
 function explodeHero(color) {
   const hero = game.hero;
   game.shake = 1;
+  SFX.play('death');
   burst(hero.x, hero.y, 26, '#ffffff', 420);
   burst(hero.x, hero.y, 8, color, 260);
 }
@@ -346,12 +348,15 @@ function burst(x, y, n, color, speed) {
 function moveHero(hero, dt) {
   const half = TUNE.heroSize / 2;
   const { w, h, blocks } = game.world;
+  const speed = Math.hypot(hero.vx, hero.vy);
+  let bumped = false;
 
   hero.x += hero.vx * dt;
   for (const b of blocks) {
     if (hero.x + half > b.x && hero.x - half < b.x + b.w && hero.y + half > b.y && hero.y - half < b.y + b.h) {
       hero.x = hero.vx > 0 ? b.x - half : b.x + b.w + half;
       hero.vx = 0;
+      bumped = true;
     }
   }
   hero.y += hero.vy * dt;
@@ -359,12 +364,14 @@ function moveHero(hero, dt) {
     if (hero.x + half > b.x && hero.x - half < b.x + b.w && hero.y + half > b.y && hero.y - half < b.y + b.h) {
       hero.y = hero.vy > 0 ? b.y - half : b.y + b.h + half;
       hero.vy = 0;
+      bumped = true;
     }
   }
   if (hero.x < half) { hero.x = half; hero.vx = 0; }
   if (hero.x > w - half) { hero.x = w - half; hero.vx = 0; }
   if (hero.y < half) { hero.y = half; hero.vy = 0; }
   if (hero.y > h - half) { hero.y = h - half; hero.vy = 0; }
+  if (bumped && speed > 450) SFX.play('impact', { strength: Math.min(speed / TUNE.dashSpeed, 1) });
 }
 
 function moveParticle(p, dt, world = game.world) {
@@ -399,6 +406,15 @@ function moveParticle(p, dt, world = game.world) {
   }
 }
 
+// Play a particle's mode sound (behavior.sounds[mode]) when its mode changes,
+// e.g. the Striker's wind-up. Positional, relative to the hero.
+function particleSfx(p) {
+  if (p.sfxMode === p.mode) return;
+  p.sfxMode = p.mode;
+  const name = p.behavior.sounds && p.behavior.sounds[p.mode];
+  if (name && game.state === 'play') SFX.playAt(name, p.x, p.y, game.hero);
+}
+
 function update(dt) {
   const hero = game.hero;
   game.stateTime += dt;
@@ -431,7 +447,9 @@ function update(dt) {
       game.learnedMove = true;
     }
 
+    const cooling = hero.cooldown > 0;
     hero.cooldown = Math.max(0, hero.cooldown - dt);
+    if (cooling && hero.cooldown <= 0) SFX.play('ready');
     if (dashQueued && hero.cooldown <= 0 && hero.dash <= 0) {
       hero.dash = TUNE.dashTime;
       hero.cooldown = TUNE.dashCooldown;
@@ -439,6 +457,7 @@ function update(dt) {
       hero.vy = hero.dirY * TUNE.dashSpeed;
       game.started = true;
       game.learnedDash = true;
+      SFX.play('dash');
     }
     dashQueued = false;
 
@@ -464,6 +483,7 @@ function update(dt) {
   for (const p of game.particles) {
     if (p.behavior.update) p.behavior.update(p, dt, game);
     moveParticle(p, dt);
+    particleSfx(p);
   }
 
   if (game.state === 'play') {
@@ -482,10 +502,13 @@ function update(dt) {
       game.stateTime = 0;
       game.flash = 1;
       const prev = bests[game.level];
+      const root = [0, 2, 4, 7, 9][ZONES.indexOf(game.zone) % 5] || 0;   // one key per zone
+      SFX.play('goal', { root });
       if (prev === undefined || game.time < prev) {
         bests[game.level] = game.time;
         saveBests();
         game.newBest = 1.2;
+        if (prev !== undefined) SFX.play('best', { root });  // only when an old record falls
       }
       burst(ex.x, ex.y, 40, '#ffffff', 520);
     }
