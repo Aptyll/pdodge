@@ -433,14 +433,15 @@ const SFX = (() => {
     return [0, 2, 4, 7, 9][Math.abs(h) % 5];             // one key per region
   };
   const on = (type, fn) => window.addEventListener('pdodge:' + type, (e) => fn(e.detail || {}));
-  on('dash', () => play('dash'));
-  on('hit', (d) => play('hit', { pitch: 1 + Math.max(0, 3 - (d.hp ?? 2)) * 0.1 }));  // tenser as hp drops
-  on('death', () => play('death'));
-  on('respawn', () => play('spawn'));
-  on('beacon', (d) => play('goal', { root: regionRoot(d.region) }));
-  on('region', (d) => { if (d.first) play('discover', { root: regionRoot(d.id) }); });
-  on('pause', () => play('pause'));
-  on('resume', () => play('resume'));
+  // (through api.play, so anything that wraps SFX.play sees these too)
+  on('dash', () => api.play('dash'));
+  on('hit', (d) => api.play('hit', { pitch: 1 + Math.max(0, 3 - (d.hp ?? 2)) * 0.1 }));  // tenser as hp drops
+  on('death', () => api.play('death'));
+  on('respawn', () => api.play('spawn'));
+  on('beacon', (d) => api.play('goal', { root: regionRoot(d.region) }));
+  on('region', (d) => { if (d.first) api.play('discover', { root: regionRoot(d.id) }); });
+  on('pause', () => api.play('pause'));
+  on('resume', () => api.play('resume'));
 
   // --- public API ----------------------------------------------------------
 
