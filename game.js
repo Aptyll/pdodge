@@ -861,6 +861,8 @@ let last = performance.now();
 function frame(now) {
   let dt = Math.min((now - last) / 1000, 0.1);
   last = now;
+  // pause.js freezes the simulation; rendering continues under the menu
+  if (window.PauseMenu && PauseMenu.paused) dt = 0;
   // fixed sub-steps keep collisions solid at low frame rates
   while (dt > 0) {
     const step = Math.min(dt, 1 / 120);
