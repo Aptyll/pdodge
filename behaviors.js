@@ -1,60 +1,70 @@
 // ---------------------------------------------------------------------------
-// Zones, particle behaviors and the level recipe.
+// Enemy behaviors.
 //
 // Design rules this file encodes:
-//   * COLOR = PLACE. Every zone has exactly one hue and every particle in the
-//     zone is drawn in it. Color tells you where you are, never what a
-//     particle does.
-//   * SHAPE + MOTION = KIND. Particle types differ by silhouette (tail,
-//     pupil, hollow core, soft body) and by how they move.
-//   * Each zone introduces one new kind, shown in an in-world intro scene,
-//     then mixes it with everything met before.
+//   * COLOR = PLACE. Enemies are drawn in the hue of the region they live in
+//     (see world.js). Color tells you where you are, never what an enemy does.
+//   * SHAPE + MOTION = KIND. Enemy types differ by silhouette (tail, pupil,
+//     hollow core, soft body) and by how they move.
 //
 // A behavior is a plain object:
-//   name, hint            shown in the intro scene for the kind
-//   stage(p, rng)         optional, tweak the particle staged for the intro scene
-//   density               how many of these a "unit" of difficulty spawns
-//   spawn(p, rng, level)  set p.r, p.vx, p.vy (and any custom fields)
+//   name, hint            what the kind is called and how it behaves
+//   spawn(p, rng, tier)   set p.r, p.vx, p.vy (and any custom fields);
+//                         tier is the home region's difficulty
 //   update(p, dt, game)   optional, runs every frame before movement.
 //                         game.hero = {x, y, vx, vy}
 //   draw(ctx, p, color)   optional, replaces the default glowing circle
 //
-// To add a new enemy: add a behavior here, then add a zone that introduces it.
+// To add a new enemy: add a behavior here, then give it a home region in world.js.
 // ---------------------------------------------------------------------------
 
 const TAU = Math.PI * 2;
 
-// Default look: solid circle with a soft halo.
-function drawBlob(ctx, x, y, r, color) {
-  ctx.fillStyle = color;
-  ctx.globalAlpha = 0.14;
-  ctx.beginPath(); ctx.arc(x, y, r * 2.1, 0, TAU); ctx.fill();
-  ctx.globalAlpha = 1;
-  ctx.beginPath(); ctx.arc(x, y, r, 0, TAU); ctx.fill();
+// Enemies collide as circles of radius p.r but are drawn as angular shards.
+
+function polyPath(ctx, x, y, r, sides, rot) {
+  ctx.beginPath();
+  for (let i = 0; i < sides; i++) {
+    const a = rot + (i / sides) * TAU;
+    const px = x + Math.cos(a) * r, py = y + Math.sin(a) * r;
+    if (i) ctx.lineTo(px, py); else ctx.moveTo(px, py);
+  }
+  ctx.closePath();
 }
+
+// Default look: a diamond with a faint halo, turned to face where it moves.
+function drawShard(ctx, x, y, r, color, rot = 0) {
+  ctx.fillStyle = color;
+  ctx.globalAlpha = 0.13;
+  polyPath(ctx, x, y, r * 2.2, 4, rot); ctx.fill();
+  ctx.globalAlpha = 1;
+  polyPath(ctx, x, y, r * 1.25, 4, rot); ctx.fill();
+}
+const drawBlob = drawShard;
+
+const heading = (p) => Math.atan2(p.vy, p.vx);
 
 const Behaviors = {
   // Plain circle. Straight lines, bounces off everything.
   drift: {
     name: 'Drifter',
     hint: 'Moves in straight lines. Bounces off everything.',
-    density: 3,
-    spawn(p, rng, level) {
+    spawn(p, rng, tier) {
       const angle = rng() * TAU;
-      const speed = 70 + rng() * (90 + level * 6);
+      const speed = 70 + rng() * (90 + tier * 6);
       p.r = 6 + rng() * 9;
       p.vx = Math.cos(angle) * speed;
       p.vy = Math.sin(angle) * speed;
     },
+    draw(ctx, p, color) { drawShard(ctx, p.x, p.y, p.r, color, heading(p)); },
   },
 
-  // Small circle with a tail. Fast, snakes along a wavy path.
+  // Small arrowhead with a tail. Fast, snakes along a wavy path.
   weave: {
     name: 'Weaver',
     hint: 'Fast, and never travels straight.',
-    density: 1.2,
-    spawn(p, rng, level) {
-      const angle = rng() * TAU, speed = 170 + rng() * 60 + level * 4;
+    spawn(p, rng, tier) {
+      const angle = rng() * TAU, speed = 170 + rng() * 60 + tier * 4;
       p.r = 5;
       p.phase = rng() * TAU;
       p.vx = Math.cos(angle) * speed;
@@ -69,24 +79,32 @@ const Behaviors = {
       p.vx = vx;
     },
     draw(ctx, p, color) {
-      const s = Math.hypot(p.vx, p.vy) || 1;
+      const s = Math.hypot(p.vx, p.vy) || 1, ux = p.vx / s, uy = p.vy / s;
       ctx.strokeStyle = color;
       ctx.lineCap = 'round';
-      ctx.lineWidth = p.r * 1.2;
+      ctx.lineWidth = p.r * 0.9;
       ctx.globalAlpha = 0.35;
       ctx.beginPath();
       ctx.moveTo(p.x, p.y);
-      ctx.lineTo(p.x - (p.vx / s) * 22, p.y - (p.vy / s) * 22);
+      ctx.lineTo(p.x - ux * 24, p.y - uy * 24);
       ctx.stroke();
-      drawBlob(ctx, p.x, p.y, p.r, color);
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = color;
+      const r = p.r * 1.8;
+      ctx.beginPath();
+      ctx.moveTo(p.x + ux * r, p.y + uy * r);
+      ctx.lineTo(p.x - ux * r * 0.6 - uy * r * 0.7, p.y - uy * r * 0.6 + ux * r * 0.7);
+      ctx.lineTo(p.x - ux * r * 0.2, p.y - uy * r * 0.2);
+      ctx.lineTo(p.x - ux * r * 0.6 + uy * r * 0.7, p.y - uy * r * 0.6 - ux * r * 0.7);
+      ctx.closePath();
+      ctx.fill();
     },
   },
 
-  // Soft body around a solid core. Drifts slowly, swells and shrinks.
+  // Hexagonal soft body around a solid core. Drifts slowly, swells and shrinks.
   pulse: {
     name: 'Bloom',
     hint: 'Slow, but swells to three times its size.',
-    density: 1,
     spawn(p, rng) {
       const angle = rng() * TAU, speed = 30 + rng() * 40;
       p.baseR = 9 + rng() * 5;
@@ -101,21 +119,21 @@ const Behaviors = {
       p.r = p.baseR * (1 + swell * swell * 1.8);
     },
     draw(ctx, p, color) {
+      const rot = p.phase * 0.3;
       ctx.fillStyle = ctx.strokeStyle = color;
-      ctx.globalAlpha = 0.45;
-      ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, TAU); ctx.fill();
+      ctx.globalAlpha = 0.35;
+      polyPath(ctx, p.x, p.y, p.r * 1.1, 6, rot); ctx.fill();
       ctx.globalAlpha = 1;
       ctx.lineWidth = 1.5;
-      ctx.beginPath(); ctx.arc(p.x, p.y, p.r - 0.75, 0, TAU); ctx.stroke();
-      ctx.beginPath(); ctx.arc(p.x, p.y, p.baseR * 0.55, 0, TAU); ctx.fill();
+      polyPath(ctx, p.x, p.y, p.r * 1.1 - 0.75, 6, rot); ctx.stroke();
+      polyPath(ctx, p.x, p.y, p.baseR * 0.7, 4, -rot); ctx.fill();
     },
   },
 
-  // Circle with a pupil that watches the hero. Slowly homes in when in range.
+  // Square shard with a pupil that watches the hero. Slowly homes in when in range.
   seek: {
     name: 'Watcher',
     hint: 'Follows you once you get close.',
-    density: 0.6,
     spawn(p, rng) {
       const angle = rng() * TAU;
       p.r = 9;
@@ -134,29 +152,24 @@ const Behaviors = {
       if (s > max) { p.vx *= max / s; p.vy *= max / s; }
     },
     draw(ctx, p, color) {
-      drawBlob(ctx, p.x, p.y, p.r, color);
-      ctx.fillStyle = '#000000';
-      ctx.globalAlpha = 0.8;
-      ctx.beginPath();
-      ctx.arc(p.x + p.lookX * p.r * 0.4, p.y + p.lookY * p.r * 0.4, p.r * 0.38, 0, TAU);
+      drawShard(ctx, p.x, p.y, p.r, color, Math.PI / 4);
+      ctx.fillStyle = '#0a1120';
+      polyPath(ctx, p.x + p.lookX * p.r * 0.45, p.y + p.lookY * p.r * 0.45, p.r * 0.45, 4, 0);
       ctx.fill();
-      ctx.globalAlpha = 1;
     },
   },
 
-  // Hollow ring. Sits still, then an outer ring closes in and it lunges at
+  // Hollow diamond. Sits still, then an outer ring closes in and it lunges at
   // where the hero was. Dodge sideways.
   charge: {
     name: 'Striker',
     hint: 'Waits, winds up, then lunges. Sidestep it.',
-    density: 0.6,
     spawn(p, rng) {
       p.r = 10;
       p.vx = 0; p.vy = 0;
       p.mode = 'idle';            // idle -> windup -> lunge -> idle
       p.timer = rng() * 1.5;
     },
-    stage(p) { p.timer = 0; },   // in its intro, wind up straight away
     update(p, dt, game) {
       p.timer -= dt;
       if (p.mode === 'idle') {
@@ -177,55 +190,18 @@ const Behaviors = {
       }
     },
     draw(ctx, p, color) {
-      drawBlob(ctx, p.x, p.y, p.r, color);
-      ctx.fillStyle = '#08080b';
-      ctx.beginPath(); ctx.arc(p.x, p.y, p.r * 0.45, 0, TAU); ctx.fill();
+      const rot = p.mode === 'lunge' ? heading(p) : Math.PI / 4;
+      drawShard(ctx, p.x, p.y, p.r, color, rot);
+      ctx.fillStyle = '#0a1120';
+      polyPath(ctx, p.x, p.y, p.r * 0.55, 4, rot); ctx.fill();
       if (p.mode === 'windup') {
         const t = p.timer / 0.7;                          // 1 -> 0
         ctx.strokeStyle = color;
         ctx.lineWidth = 1.5;
         ctx.globalAlpha = 1 - t * 0.6;
-        ctx.beginPath(); ctx.arc(p.x, p.y, p.r + 4 + t * 30, 0, TAU); ctx.stroke();
+        polyPath(ctx, p.x, p.y, p.r * 1.3 + 6 + t * 34, 4, rot); ctx.stroke();
         ctx.globalAlpha = 1;
       }
     },
   },
 };
-
-// One hue per zone. `glow` is the same hue, almost black, used to tint the
-// background. `introduces` is the particle kind this zone teaches.
-const ZONES = [
-  { name: 'Ember',   color: '#ff4d5e', glow: '#1e1013', introduces: 'drift'  },
-  { name: 'Current', color: '#3dd6f5', glow: '#0d1a1f', introduces: 'weave'  },
-  { name: 'Bloom',   color: '#a66bff', glow: '#161020', introduces: 'pulse'  },
-  { name: 'Hunt',    color: '#ff9f43', glow: '#1f160d', introduces: 'seek'   },
-  { name: 'Storm',   color: '#ffe14d', glow: '#1c1a0c', introduces: 'charge' },
-];
-const LEVELS_PER_ZONE = 3;
-
-// What a level contains. Layout itself is generated from a seed in game.js,
-// so the same level number is always the same world.
-function levelSpec(level) {
-  const zoneIndex = Math.floor((level - 1) / LEVELS_PER_ZONE);
-  const tier = (level - 1) % LEVELS_PER_ZONE;
-  const loop = Math.floor(zoneIndex / ZONES.length);    // after the last zone, cycle
-  const zone = ZONES[zoneIndex % ZONES.length];
-  const unlocked = (loop > 0 ? ZONES : ZONES.slice(0, zoneIndex + 1)).map(z => z.introduces);
-
-  const enemies = unlocked.map((type) => {
-    // the zone's own kind dominates; older kinds are a supporting cast
-    const unit = type === zone.introduces
-      ? 8 + tier * 3 + zoneIndex
-      : 2 + tier + Math.floor(zoneIndex / 2);
-    return { type, count: Math.round(unit * Behaviors[type].density) };
-  });
-
-  return {
-    zone, tier, tiers: LEVELS_PER_ZONE,
-    intro: tier === 0 && loop === 0 ? zone.introduces : null,
-    width: 2000 + level * 150,
-    height: 1300 + level * 90,
-    blocks: 10 + level * 2,
-    enemies,
-  };
-}
