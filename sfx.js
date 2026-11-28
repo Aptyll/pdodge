@@ -9,6 +9,10 @@
 //                                            from a listener ({x, y})
 //   SFX.names                                every sound you can play
 //
+// Game events played automatically (window 'pdodge:*' events from game.js):
+//   dash -> dash, hit -> hit, death -> death, respawn -> spawn,
+//   beacon -> goal, region (first visit) -> discover, pause / resume.
+//
 // Output: if window.GameAudio (the music module) exists, sounds share its
 // AudioContext and go through GameAudio.sfxBus, which applies the SFX
 // volume. Otherwise this file makes its own context.
@@ -275,8 +279,8 @@ const SFX = (() => {
       tone(b, dst, t, { type: 'triangle', f: [620 * k, 1240 * k], glide: 0.05, a: 0.001, d: 0.12, peak: 0.3 });
     },
 
-    // Reaching a goal (currently the level exit): a bright rising arpeggio.
-    // opts.root shifts it by semitones, e.g. one key per zone.
+    // Reaching a goal (lighting a beacon): a bright rising arpeggio.
+    // opts.root shifts it by semitones, e.g. one key per region.
     goal(b, t, o) {
       const root = semis(523.25, o.root || 0);             // C5
       const dst = b.out({ gain: o.gain ?? 1, pan: o.pan, wet: 0.35 });
@@ -288,13 +292,24 @@ const SFX = (() => {
       hiss(b, dst, t, { filter: 'highpass', freq: 7000, a: 0.05, d: 0.4, peak: 0.08 });
     },
 
-    // Beating a personal best: a sparkle that rides on top of `goal`.
+    // Something special on top of `goal` (records, rare finds): a sparkle.
     best(b, t, o) {
       const root = semis(523.25, o.root || 0);
       const dst = b.out({ gain: o.gain ?? 1, pan: o.pan, wet: 0.45 });
       [19, 24, 28, 31].forEach((n, i) => {
         tone(b, dst, t + 0.26 + i * 0.05, { f: semis(root, n), a: 0.002, d: 0.35, peak: 0.12 });
       });
+    },
+
+    // Entering a region for the first time: a slow, wide open chord.
+    discover(b, t, o) {
+      const root = semis(261.63, o.root || 0);             // C4
+      const dst = b.out({ gain: (o.gain ?? 1) * 0.8, pan: o.pan, wet: 0.55 });
+      [0, 7, 12, 16, 19].forEach((n, i) => {
+        tone(b, dst, t + i * 0.04, { type: 'triangle', f: semis(root, n), a: 0.25, d: 1.3, peak: 0.12 });
+      });
+      hiss(b, dst, t, { filter: 'bandpass', q: 0.7, a: 0.4, d: 0.9, peak: 0.05,
+        freq: [[0, 800], [1.2, 4000]] });
     },
 
     // Hero (re)appears: a soft upward swell.
@@ -408,8 +423,24 @@ const SFX = (() => {
     if (ga && typeof ga.onUnlock === 'function') ga.onUnlock(adoptShared);
   });
 
-  window.addEventListener('pdodge:pause', () => play('pause'));
-  window.addEventListener('pdodge:resume', () => play('resume'));
+  // --- game events ---------------------------------------------------------
+  // The game announces what happens as window events ('pdodge:<type>',
+  // details in e.detail), so sound stays out of the game code. Anything
+  // without an event (wall impacts, enemy telegraphs) calls SFX.play directly.
+  const regionRoot = (id) => {
+    let h = 0;
+    for (const ch of String(id || '')) h = (h * 31 + ch.charCodeAt(0)) | 0;
+    return [0, 2, 4, 7, 9][Math.abs(h) % 5];             // one key per region
+  };
+  const on = (type, fn) => window.addEventListener('pdodge:' + type, (e) => fn(e.detail || {}));
+  on('dash', () => play('dash'));
+  on('hit', (d) => play('hit', { pitch: 1 + Math.max(0, 3 - (d.hp ?? 2)) * 0.1 }));  // tenser as hp drops
+  on('death', () => play('death'));
+  on('respawn', () => play('spawn'));
+  on('beacon', (d) => play('goal', { root: regionRoot(d.region) }));
+  on('region', (d) => { if (d.first) play('discover', { root: regionRoot(d.id) }); });
+  on('pause', () => play('pause'));
+  on('resume', () => play('resume'));
 
   // --- public API ----------------------------------------------------------
 
@@ -453,7 +484,7 @@ const SFX = (() => {
     return off.startRendering();
   }
 
-  return {
+  const api = {
     play,
     playAt,
     render,
@@ -463,4 +494,6 @@ const SFX = (() => {
     get volume() { return settingsVolume(); },
     get context() { return ctx; },
   };
+  window.SFX = api;           // a top-level const is not a window property
+  return api;
 })();

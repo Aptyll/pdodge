@@ -18,8 +18,6 @@
 //   update(p, dt, game)   optional, runs every frame before movement.
 //                         game.hero = {x, y, vx, vy}
 //   draw(ctx, p, color)   optional, replaces the default glowing circle
-//   sounds                optional, { mode: sfxName }: played (positionally)
-//                         when p.mode changes to that mode. See sfx.js.
 //
 // To add a new enemy: add a behavior here, then add a zone that introduces it.
 // ---------------------------------------------------------------------------
@@ -159,7 +157,6 @@ const Behaviors = {
       p.timer = rng() * 1.5;
     },
     stage(p) { p.timer = 0; },   // in its intro, wind up straight away
-    sounds: { windup: 'windup' },
     update(p, dt, game) {
       p.timer -= dt;
       if (p.mode === 'idle') {
