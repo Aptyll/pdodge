@@ -166,7 +166,7 @@
       if (isOpenWorld()) return game.region ? game.region.name : '';
       const parts = [`Level ${game.level}`];
       if (game.zone) parts.push(`${game.zone.name} ${game.tier + 1}/${game.tiers}`);
-      if (bests[game.level] !== undefined) parts.push(`Best ${bests[game.level].toFixed(2)}s`);
+      if (typeof bests !== 'undefined' && bests[game.level] !== undefined) parts.push(`Best ${bests[game.level].toFixed(2)}s`);
       return parts.join('  ·  ');
     },
     accent() { return game.zone ? game.zone.color : '#ffffff'; },
