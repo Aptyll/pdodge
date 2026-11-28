@@ -13,7 +13,7 @@ const canvas = document.getElementById('game');
 const ctx = canvas.getContext('2d');
 
 const TUNE = {
-  heroSize: 22,
+  heroRadius: 11,       // the player collides as a circle
   accel: 3200,
   friction: 7.5,        // higher = snappier stop; top speed = accel / friction
   dashSpeed: 1150,
@@ -168,11 +168,9 @@ function enterRegion(r) {
 }
 
 function particleHitsHero(p, hero) {
-  const half = TUNE.heroSize / 2;
-  const nx = clamp(p.x, hero.x - half, hero.x + half);
-  const ny = clamp(p.y, hero.y - half, hero.y + half);
-  const dx = p.x - nx, dy = p.y - ny;
-  return dx * dx + dy * dy < p.r * p.r * 0.85;         // slightly forgiving
+  const r = p.r * 0.92 + TUNE.heroRadius * 0.8;          // slightly forgiving
+  const dx = p.x - hero.x, dy = p.y - hero.y;
+  return dx * dx + dy * dy < r * r;
 }
 
 function updateFx(dt) {
@@ -205,7 +203,7 @@ function hurtHero(p) {
     game.state = 'dead';
     game.stateTime = 0;
     game.shake = 1;
-    burst(hero.x, hero.y, 26, '#ffffff', 420);
+    burst(hero.x, hero.y, 26, PLAYER_BODY, 420);
     burst(hero.x, hero.y, 8, p.color, 260);
     emit('death');
     return;
@@ -237,29 +235,28 @@ function lightBeacon(b) {
 // --- update ----------------------------------------------------------------
 
 function moveHero(hero, dt) {
-  const half = TUNE.heroSize / 2;
+  const r = TUNE.heroRadius;
   const { w, h, grid } = game.world;
-  const reach = half + Math.max(Math.abs(hero.vx), Math.abs(hero.vy)) * dt + 2;
-  const near = grid.query(hero.x - reach, hero.y - reach, hero.x + reach, hero.y + reach);
-
   hero.x += hero.vx * dt;
-  for (const b of near) {
-    if (hero.x + half > b.x && hero.x - half < b.x + b.w && hero.y + half > b.y && hero.y - half < b.y + b.h) {
-      hero.x = hero.vx > 0 ? b.x - half : b.x + b.w + half;
-      hero.vx = 0;
-    }
-  }
   hero.y += hero.vy * dt;
-  for (const b of near) {
-    if (hero.x + half > b.x && hero.x - half < b.x + b.w && hero.y + half > b.y && hero.y - half < b.y + b.h) {
-      hero.y = hero.vy > 0 ? b.y - half : b.y + b.h + half;
-      hero.vy = 0;
+  // push out of any slab and slide along it
+  for (let pass = 0; pass < 3; pass++) {
+    let moved = false;
+    for (const b of grid.query(hero.x - r, hero.y - r, hero.x + r, hero.y + r)) {
+      const c = circlePoly(hero.x, hero.y, r, b);
+      if (!c) continue;
+      hero.x += c.nx * c.depth;
+      hero.y += c.ny * c.depth;
+      const into = hero.vx * c.nx + hero.vy * c.ny;
+      if (into < 0) { hero.vx -= into * c.nx; hero.vy -= into * c.ny; }
+      moved = true;
     }
+    if (!moved) break;
   }
-  if (hero.x < half) { hero.x = half; hero.vx = 0; }
-  if (hero.x > w - half) { hero.x = w - half; hero.vx = 0; }
-  if (hero.y < half) { hero.y = half; hero.vy = 0; }
-  if (hero.y > h - half) { hero.y = h - half; hero.vy = 0; }
+  if (hero.x < r) { hero.x = r; hero.vx = 0; }
+  if (hero.x > w - r) { hero.x = w - r; hero.vx = 0; }
+  if (hero.y < r) { hero.y = r; hero.vy = 0; }
+  if (hero.y > h - r) { hero.y = h - r; hero.vy = 0; }
 }
 
 function moveParticle(p, dt) {
@@ -272,26 +269,12 @@ function moveParticle(p, dt) {
   if (p.y < bd.y + p.r) { p.y = bd.y + p.r; p.vy = Math.abs(p.vy); }
   if (p.y > bd.y + bd.h - p.r) { p.y = bd.y + bd.h - p.r; p.vy = -Math.abs(p.vy); }
   for (const b of grid.query(p.x - p.r, p.y - p.r, p.x + p.r, p.y + p.r)) {
-    const nx = clamp(p.x, b.x, b.x + b.w), ny = clamp(p.y, b.y, b.y + b.h);
-    let dx = p.x - nx, dy = p.y - ny;
-    const d2 = dx * dx + dy * dy;
-    if (d2 >= p.r * p.r) continue;
-    const d = Math.sqrt(d2);
-    if (d < 0.0001) {
-      // center is inside the block: push out through the nearest face
-      const l = p.x - b.x, r = b.x + b.w - p.x, t = p.y - b.y, bt = b.y + b.h - p.y;
-      const m = Math.min(l, r, t, bt);
-      if (m === l) { dx = -1; dy = 0; p.x = b.x - p.r; }
-      else if (m === r) { dx = 1; dy = 0; p.x = b.x + b.w + p.r; }
-      else if (m === t) { dx = 0; dy = -1; p.y = b.y - p.r; }
-      else { dx = 0; dy = 1; p.y = b.y + b.h + p.r; }
-    } else {
-      dx /= d; dy /= d;
-      p.x = nx + dx * p.r;
-      p.y = ny + dy * p.r;
-    }
-    const dot = p.vx * dx + p.vy * dy;
-    if (dot < 0) { p.vx -= 2 * dot * dx; p.vy -= 2 * dot * dy; }
+    const c = circlePoly(p.x, p.y, p.r, b);
+    if (!c) continue;
+    p.x += c.nx * c.depth;
+    p.y += c.ny * c.depth;
+    const dot = p.vx * c.nx + p.vy * c.ny;
+    if (dot < 0) { p.vx -= 2 * dot * c.nx; p.vy -= 2 * dot * c.ny; }
   }
   // beacon rings are safe ground
   for (const b of beacons) {
@@ -416,6 +399,9 @@ function update(dt) {
 
 // --- render ----------------------------------------------------------------
 
+const FONT = 'system-ui, -apple-system, "Segoe UI", sans-serif';
+const HUD_TEAL = '#2fe0c0';
+
 function cameraOffset() {
   const { w, h } = game.world;
   const z = game.zoom, pad = 90;
@@ -427,30 +413,98 @@ function cameraOffset() {
   return {
     x: W / 2 - cx * z + (Math.random() - 0.5) * s,
     y: H / 2 - cy * z + (Math.random() - 0.5) * s,
+    cx, cy,
   };
 }
 
+// Stable pseudo-random number for a grid cell, for the parallax layers.
+function hash2(i, j, seed) {
+  let h = (Math.imul(i, 374761393) + Math.imul(j, 668265263) + Math.imul(seed, 982451653)) | 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+}
+
+function fillPoly(pts) {
+  ctx.beginPath();
+  ctx.moveTo(pts[0][0], pts[0][1]);
+  for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+  ctx.closePath();
+}
+
+// Big faint shapes that drift slower than the world, for depth.
+const PARALLAX = [
+  { depth: 0.25, cell: 520, seed: 1, chance: 0.55, color: 'rgba(5,10,24,0.32)', min: 60, max: 210, kind: 'diamond' },
+  { depth: 0.5, cell: 1100, seed: 2, chance: 0.5, color: 'rgba(150,180,235,0.035)', min: 300, max: 800, kind: 'slab' },
+  { depth: 0.7, cell: 900, seed: 3, chance: 0.4, color: 'rgba(4,8,20,0.28)', min: 200, max: 520, kind: 'slab' },
+];
+
 function drawBackground(off) {
   const [r, g0, b] = game.glow.map(Math.round);
-  const g = ctx.createRadialGradient(W / 2, H / 2, 0, W / 2, H / 2, Math.max(W, H) * 0.7);
+  const g = ctx.createRadialGradient(W / 2, H * 0.45, 0, W / 2, H * 0.45, Math.max(W, H) * 0.75);
   g.addColorStop(0, `rgb(${r},${g0},${b})`);
-  g.addColorStop(0.6, '#08080b');
-  g.addColorStop(1, '#000000');
+  g.addColorStop(1, '#0f172b');
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, W, H);
 
-  // faint dot grid gives a sense of speed
-  const step = 80;
-  ctx.fillStyle = 'rgba(255,255,255,0.07)';
-  const { w, h } = game.world;
   const z = game.zoom;
-  const x0 = Math.max(0, Math.floor(-off.x / z / step) * step);
-  const y0 = Math.max(0, Math.floor(-off.y / z / step) * step);
-  for (let x = x0; x <= Math.min(w, (-off.x + W) / z); x += step) {
-    for (let y = y0; y <= Math.min(h, (-off.y + H) / z); y += step) {
-      ctx.fillRect(x * z + off.x - 1, y * z + off.y - 1, 2, 2);
+  for (const L of PARALLAX) {
+    const lx = off.cx * L.depth, ly = off.cy * L.depth;
+    const hw = W / 2 / z + L.max, hh = H / 2 / z + L.max;
+    ctx.fillStyle = L.color;
+    for (let i = Math.floor((lx - hw) / L.cell); i <= Math.floor((lx + hw) / L.cell); i++) {
+      for (let j = Math.floor((ly - hh) / L.cell); j <= Math.floor((ly + hh) / L.cell); j++) {
+        if (hash2(i, j, L.seed) > L.chance) continue;
+        const px = (i + hash2(i, j, L.seed + 10)) * L.cell, py = (j + hash2(i, j, L.seed + 20)) * L.cell;
+        const size = L.min + hash2(i, j, L.seed + 30) * (L.max - L.min);
+        const sx = W / 2 + (px - lx) * z, sy = H / 2 + (py - ly) * z;
+        ctx.save();
+        ctx.translate(sx, sy);
+        if (L.kind === 'diamond') {
+          ctx.rotate(Math.PI / 4);
+          ctx.fillRect(-size / 2 * z, -size / 2 * z, size * z, size * z);
+        } else {
+          ctx.rotate((hash2(i, j, L.seed + 40) - 0.5) * 1.6);
+          ctx.fillRect(-size / 2 * z, -size / 5 * z, size * z, size / 2.5 * z);
+        }
+        ctx.restore();
+      }
     }
   }
+}
+
+function drawSlab(b) {
+  if (b.void) {
+    fillPoly(b.pts);
+    ctx.fillStyle = '#070b16';
+    ctx.fill();
+    return;
+  }
+  if (!b.accent) {
+    const r = regionAt(b.x + b.w / 2, b.y + b.h / 2) || REGIONS[0];
+    b.accent = r.color;
+  }
+  fillPoly(b.pts);
+  ctx.fillStyle = '#0a1120';
+  ctx.fill();
+  ctx.strokeStyle = b.pen ? b.accent : 'rgba(140,175,235,0.12)';
+  ctx.globalAlpha = b.pen ? 0.45 : 1;
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+  ctx.globalAlpha = 1;
+
+  // crystals along the edges
+  ctx.fillStyle = b.accent;
+  b.crystals.forEach((c, k) => {
+    const cos = Math.cos(c.ang), sin = Math.sin(c.ang), base = c.size * 0.38;
+    ctx.globalAlpha = k % 3 === 0 ? 0.55 : 0.95;
+    ctx.beginPath();
+    ctx.moveTo(c.x + cos * c.size, c.y + sin * c.size);
+    ctx.lineTo(c.x - sin * base, c.y + cos * base);
+    ctx.lineTo(c.x + sin * base, c.y - cos * base);
+    ctx.closePath();
+    ctx.fill();
+  });
+  ctx.globalAlpha = 1;
 }
 
 function drawBeacon(b, t) {
@@ -458,34 +512,37 @@ function drawBeacon(b, t) {
   ctx.save();
   ctx.translate(b.x, b.y);
   // the safe ring
-  ctx.strokeStyle = b.lit ? color : 'rgba(255,255,255,0.4)';
-  ctx.globalAlpha = b.lit ? 0.22 : 0.12;
-  ctx.setLineDash([6, 10]);
-  ctx.lineWidth = 1.5;
+  ctx.strokeStyle = b.lit ? color : 'rgba(200,220,255,0.5)';
+  ctx.globalAlpha = b.lit ? 0.3 : 0.14;
+  ctx.setLineDash([4, 14]);
+  ctx.lineWidth = 2;
   ctx.beginPath(); ctx.arc(0, 0, BEACON_RING, 0, TAU); ctx.stroke();
   ctx.setLineDash([]);
   if (b.lit) {
     const pulse = 0.5 + 0.5 * Math.sin(t * 2.5);
-    const glow = ctx.createRadialGradient(0, 0, 0, 0, 0, 90);
-    glow.addColorStop(0, `rgba(255,255,255,${0.14 + pulse * 0.06})`);
-    glow.addColorStop(1, 'rgba(255,255,255,0)');
-    ctx.globalAlpha = 1;
+    const glow = ctx.createRadialGradient(0, 0, 0, 0, 0, 110);
+    glow.addColorStop(0, color);
+    glow.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.globalAlpha = 0.16 + pulse * 0.08;
     ctx.fillStyle = glow;
-    ctx.fillRect(-90, -90, 180, 180);
+    ctx.fillRect(-110, -110, 220, 220);
   }
-  // the beacon itself: a diamond, hollow until lit
-  ctx.rotate(Math.PI / 4 + (b.lit ? t * 0.6 : 0));
+  // the beacon itself: a tall crystal, hollow until lit
   ctx.globalAlpha = 1;
+  const bob = b.lit ? Math.sin(t * 2) * 3 : 0;
+  ctx.beginPath();
+  ctx.moveTo(0, -26 + bob); ctx.lineTo(10, 0 + bob); ctx.lineTo(0, 14 + bob); ctx.lineTo(-10, 0 + bob);
+  ctx.closePath();
   ctx.lineWidth = 2;
-  ctx.strokeStyle = b.lit ? '#ffffff' : 'rgba(255,255,255,0.45)';
-  ctx.strokeRect(-11, -11, 22, 22);
-  if (b.lit) {
-    ctx.fillStyle = color;
-    ctx.fillRect(-6, -6, 12, 12);
-  }
+  if (b.lit) { ctx.fillStyle = color; ctx.fill(); }
+  ctx.strokeStyle = b.lit ? '#ffffff' : 'rgba(200,220,255,0.5)';
+  ctx.stroke();
   if (b === game.checkpoint) {
-    ctx.globalAlpha = 0.6;
-    ctx.strokeRect(-18, -18, 36, 36);
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.moveTo(0, -40 + bob); ctx.lineTo(4, -35 + bob); ctx.lineTo(0, -30 + bob); ctx.lineTo(-4, -35 + bob);
+    ctx.closePath();
+    ctx.fill();
   }
   ctx.restore();
 }
@@ -500,27 +557,7 @@ function drawWorld(off) {
   ctx.translate(off.x, off.y);
   ctx.scale(z, z);
 
-  // world edge
-  ctx.strokeStyle = 'rgba(255,255,255,0.16)';
-  ctx.lineWidth = 2;
-  ctx.strokeRect(0, 0, game.world.w, game.world.h);
-
-  // blocks
-  for (const b of grid.query(vx0, vy0, vx1, vy1)) {
-    if (b.void) {
-      ctx.fillStyle = '#000000';
-      ctx.fillRect(b.x, b.y, b.w, b.h);
-      ctx.strokeStyle = 'rgba(255,255,255,0.16)';
-      ctx.lineWidth = 2;
-      ctx.strokeRect(b.x, b.y, b.w, b.h);
-      continue;
-    }
-    ctx.fillStyle = b.pen ? 'rgba(255,255,255,0.1)' : 'rgba(255,255,255,0.05)';
-    ctx.fillRect(b.x, b.y, b.w, b.h);
-    ctx.strokeStyle = 'rgba(255,255,255,0.2)';
-    ctx.lineWidth = 1;
-    ctx.strokeRect(b.x + 0.5, b.y + 0.5, b.w - 1, b.h - 1);
-  }
+  for (const b of grid.query(vx0 - 30, vy0 - 30, vx1 + 30, vy1 + 30)) drawSlab(b);
 
   const t = performance.now() / 1000;
   for (const b of beacons) if (onScreen(b.x, b.y, 200)) drawBeacon(b, t);
@@ -529,42 +566,36 @@ function drawWorld(off) {
   for (const p of game.particles) {
     if (!onScreen(p.x, p.y, 70)) continue;
     if (p.behavior.draw) p.behavior.draw(ctx, p, p.color);
-    else drawBlob(ctx, p.x, p.y, p.r, p.color);
+    else drawShard(ctx, p.x, p.y, p.r, p.color);
   }
 
-  // dash trail
-  const size = TUNE.heroSize;
+  // dash trail: fading teal sparks
+  ctx.fillStyle = HUD_TEAL;
   for (const tr of game.trail) {
-    ctx.globalAlpha = (tr.life / 0.3) * 0.35;
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(tr.x - size / 2, tr.y - size / 2, size, size);
+    const s = 3 + (tr.life / 0.3) * 6;
+    ctx.globalAlpha = (tr.life / 0.3) * 0.5;
+    ctx.save();
+    ctx.translate(tr.x, tr.y);
+    ctx.rotate(Math.PI / 4);
+    ctx.fillRect(-s / 2, -s / 2, s, s);
+    ctx.restore();
   }
   ctx.globalAlpha = 1;
 
-  // hero: the fill level is the dash meter; it blinks while invulnerable
+  // the player blinks while invulnerable
   const blink = hero.hurt > 0 && Math.floor(hero.hurt * 14) % 2 === 0;
   if (game.state === 'play' && !blink) {
     const speed = Math.hypot(hero.vx, hero.vy);
-    const stretch = 1 + Math.min(speed / TUNE.dashSpeed, 1) * 0.55;
-    ctx.save();
-    ctx.translate(hero.x, hero.y);
-    if (speed > 20) ctx.rotate(Math.atan2(hero.vy, hero.vx));
-    const sw = size * stretch, sh = size / stretch;
-    const ready = 1 - hero.cooldown / TUNE.dashCooldown;
-    ctx.shadowColor = 'rgba(255,255,255,0.8)';
-    ctx.shadowBlur = hero.dash > 0 ? 28 : 12 * ready;
-    ctx.strokeStyle = '#ffffff';
-    ctx.lineWidth = 2;
-    ctx.strokeRect(-sw / 2 + 1, -sh / 2 + 1, sw - 2, sh - 2);
-    ctx.fillStyle = '#ffffff';
-    if (hero.dash > 0 || ready >= 1) {
-      ctx.fillRect(-sw / 2, -sh / 2, sw, sh);
-    } else {
-      const inner = ready;                       // refills from the center
-      ctx.globalAlpha = 0.85;
-      ctx.fillRect(-sw / 2 * inner, -sh / 2 * inner, sw * inner, sh * inner);
-    }
-    ctx.restore();
+    if (speed > 20) hero.face = Math.atan2(hero.vy, hero.vx);
+    else if (hero.face === undefined) hero.face = Math.atan2(hero.dirY, hero.dirX);
+    drawPlayer(ctx, {
+      x: hero.x, y: hero.y, angle: hero.face,
+      speed01: Math.min(speed / TUNE.dashSpeed, 1),
+      dashing: hero.dash > 0,
+      ready01: 1 - hero.cooldown / TUNE.dashCooldown,
+      time: t,
+      accent: game.region.color,
+    });
   }
 
   // fragments
@@ -574,7 +605,10 @@ function drawWorld(off) {
     ctx.rotate(f.rot);
     ctx.globalAlpha = clamp(f.life * 2, 0, 1);
     ctx.fillStyle = f.color;
-    ctx.fillRect(-f.size / 2, -f.size / 2, f.size, f.size);
+    ctx.beginPath();
+    ctx.moveTo(f.size * 0.7, 0); ctx.lineTo(-f.size * 0.4, -f.size * 0.4); ctx.lineTo(-f.size * 0.4, f.size * 0.4);
+    ctx.closePath();
+    ctx.fill();
     ctx.restore();
   }
   ctx.restore();
@@ -592,12 +626,12 @@ function roundRect(x, y, w, h, r) {
 
 function drawKey(x, y, w, h, pressed, alpha, icon) {
   ctx.globalAlpha = alpha * (pressed ? 1 : 0.55);
-  roundRect(x, y, w, h, 6);
+  roundRect(x, y, w, h, 4);
   if (pressed) { ctx.fillStyle = '#ffffff'; ctx.fill(); }
   ctx.strokeStyle = '#ffffff';
   ctx.lineWidth = 1.5;
   ctx.stroke();
-  ctx.fillStyle = ctx.strokeStyle = pressed ? '#000000' : '#ffffff';
+  ctx.fillStyle = ctx.strokeStyle = pressed ? '#0f172b' : '#ffffff';
   icon(x + w / 2, y + h / 2);
   ctx.globalAlpha = 1;
 }
@@ -615,70 +649,141 @@ function arrowIcon(angle) {
   };
 }
 
+// a small arrow with speed lines behind it
 function dashIcon(cx, cy) {
-  // a small square with speed lines behind it
-  ctx.fillRect(cx + 8, cy - 5, 10, 10);
+  ctx.beginPath();
+  ctx.moveTo(cx + 18, cy); ctx.lineTo(cx + 8, cy - 6); ctx.lineTo(cx + 8, cy + 6);
+  ctx.closePath();
+  ctx.fill();
   ctx.lineWidth = 1.5;
   ctx.beginPath();
   ctx.moveTo(cx - 20, cy - 4); ctx.lineTo(cx + 2, cy - 4);
-  ctx.moveTo(cx - 12, cy);     ctx.lineTo(cx + 2, cy);
+  ctx.moveTo(cx - 12, cy);     ctx.lineTo(cx + 4, cy);
   ctx.moveTo(cx - 20, cy + 4); ctx.lineTo(cx + 2, cy + 4);
   ctx.stroke();
 }
 
-const FONT = 'system-ui, -apple-system, "Segoe UI", sans-serif';
+function diamondAt(x, y, s) {
+  ctx.beginPath();
+  ctx.moveTo(x, y - s); ctx.lineTo(x + s, y); ctx.lineTo(x, y + s); ctx.lineTo(x - s, y);
+  ctx.closePath();
+}
 
 function drawMinimap() {
-  const size = 168, m = 18, x0 = W - size - m, y0 = H - size - m;
+  const size = 156, m = 20, x0 = W - size - m, y0 = H - size - m;
   const s = size / game.world.w, cell = REGION_SIZE * s;
   ctx.save();
-  ctx.fillStyle = 'rgba(0,0,0,0.85)';
-  for (const r of REGIONS) ctx.fillRect(x0 + r.cell[0] * cell - 4, y0 + r.cell[1] * cell - 4, cell + 8, cell + 8);
   for (const r of REGIONS) {
     const rx = x0 + r.cell[0] * cell, ry = y0 + r.cell[1] * cell;
     const seen = game.seen.has(r.id);
-    ctx.globalAlpha = seen ? 0.22 : 0.06;
-    ctx.fillStyle = seen ? r.color : '#ffffff';
+    ctx.fillStyle = 'rgba(8,13,26,0.85)';
     ctx.fillRect(rx, ry, cell, cell);
-    ctx.globalAlpha = seen ? 0.5 : 0.15;
-    ctx.strokeStyle = seen ? r.color : '#ffffff';
+    if (seen) {
+      ctx.globalAlpha = 0.16;
+      ctx.fillStyle = r.color;
+      ctx.fillRect(rx, ry, cell, cell);
+    }
+    ctx.globalAlpha = seen ? 0.6 : 0.15;
+    ctx.strokeStyle = seen ? r.color : '#c8dcff';
     ctx.lineWidth = 1;
     ctx.strokeRect(rx + 0.5, ry + 0.5, cell - 1, cell - 1);
+    ctx.globalAlpha = 1;
   }
-  ctx.globalAlpha = 1;
   for (const b of game.world.beacons) {
     if (!b.lit && !game.seen.has(b.region.id)) continue;
-    const bx = x0 + b.x * s, by = y0 + b.y * s;
-    ctx.save();
-    ctx.translate(bx, by);
-    ctx.rotate(Math.PI / 4);
-    if (b.lit) { ctx.fillStyle = '#ffffff'; ctx.fillRect(-2.5, -2.5, 5, 5); }
-    else { ctx.strokeStyle = 'rgba(255,255,255,0.6)'; ctx.strokeRect(-2.5, -2.5, 5, 5); }
-    ctx.restore();
+    diamondAt(x0 + b.x * s, y0 + b.y * s, 3);
+    if (b.lit) { ctx.fillStyle = b.region.color; ctx.fill(); }
+    else { ctx.strokeStyle = 'rgba(200,220,255,0.6)'; ctx.lineWidth = 1; ctx.stroke(); }
   }
   const hero = game.hero;
   ctx.fillStyle = '#ffffff';
   ctx.shadowColor = '#ffffff';
   ctx.shadowBlur = 6;
-  ctx.fillRect(x0 + hero.x * s - 2, y0 + hero.y * s - 2, 4, 4);
+  diamondAt(x0 + hero.x * s, y0 + hero.y * s, 3);
+  ctx.fill();
   ctx.restore();
+}
+
+// Health and dash energy, bottom center: segmented bars with labels.
+function drawBars() {
+  const hero = game.hero;
+  const seg = 78, gap = 6, n = TUNE.maxHp, barW = n * seg + (n - 1) * gap;
+  const x0 = W / 2 - barW / 2 - 20, y0 = H - 54;
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'left';
+  ctx.font = `700 13px ${FONT}`;
+
+  // health
+  ctx.fillStyle = '#ffffff';
+  diamondAt(x0 - 16, y0, 5);
+  ctx.fill();
+  for (let i = 0; i < n; i++) {
+    const full = game.state === 'play' && i < hero.hp;
+    ctx.fillStyle = full ? '#ffffff' : 'rgba(200,220,255,0.12)';
+    ctx.fillRect(x0 + i * (seg + gap), y0 - 4, seg, 8);
+  }
+  ctx.fillStyle = '#ffffff';
+  ctx.fillText(`${game.state === 'play' ? hero.hp : 0} / ${n}`, x0 + barW + 12, y0);
+
+  // dash energy
+  const ready = game.state === 'play' ? 1 - hero.cooldown / TUNE.dashCooldown : 0;
+  const y1 = y0 + 22;
+  ctx.fillStyle = HUD_TEAL;
+  ctx.beginPath();
+  ctx.moveTo(x0 - 16, y1 - 5); ctx.lineTo(x0 - 11, y1 + 3); ctx.lineTo(x0 - 21, y1 + 3);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = 'rgba(47,224,192,0.15)';
+  ctx.fillRect(x0, y1 - 3, barW, 6);
+  ctx.fillStyle = HUD_TEAL;
+  ctx.fillRect(x0, y1 - 3, barW * ready, 6);
+  ctx.fillText(ready >= 1 ? 'DASH' : '…', x0 + barW + 12, y1);
+
+  // ability key
+  const kx = x0 + barW + 66, ky = y0 - 12, ks = 34;
+  ctx.globalAlpha = 0.35 + 0.65 * ready;
+  ctx.fillStyle = HUD_TEAL;
+  ctx.fillRect(kx, ky, ks, ks);
+  ctx.fillStyle = ctx.strokeStyle = '#0f172b';
+  dashIcon(kx + ks / 2 - 1, ky + ks / 2);
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = 'rgba(200,220,255,0.75)';
+  ctx.font = `700 9px ${FONT}`;
+  ctx.textAlign = 'center';
+  ctx.fillText('SPACE', kx + ks / 2, ky + ks + 9);
+}
+
+// Region and beacon count, top center.
+function drawTopBar() {
+  const r = game.region, beacons = game.world.beacons;
+  const lit = beacons.filter(b => b.lit).length;
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'left';
+  ctx.font = `700 13px ${FONT}`;
+  const y = 22, label = r.name.toUpperCase(), count = `${lit} / ${beacons.length}`;
+  ctx.letterSpacing = '2px';
+  const w1 = ctx.measureText(label).width, w2 = ctx.measureText(count).width;
+  const total = 16 + w1 + 40 + 16 + w2;
+  let x = W / 2 - total / 2;
+  ctx.fillStyle = r.color;
+  diamondAt(x + 5, y, 5);
+  ctx.fill();
+  ctx.fillText(label, x + 16, y);
+  x += 16 + w1 + 40;
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath();
+  ctx.moveTo(x + 5, y - 8); ctx.lineTo(x + 10, y); ctx.lineTo(x + 5, y + 5); ctx.lineTo(x, y);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillText(count, x + 16, y);
+  ctx.letterSpacing = '0px';
 }
 
 function drawHud(off) {
   const hero = game.hero;
-  const hsx = hero.x + off.x, hsy = hero.y + off.y;
+  const hsx = hero.x * game.zoom + off.x, hsy = hero.y * game.zoom + off.y;
 
-  // --- health: three pips above the hero ---
-  if (game.state === 'play') {
-    const n = TUNE.maxHp, s = 5, gap = 4, total = n * s + (n - 1) * gap;
-    for (let i = 0; i < n; i++) {
-      const x = hsx - total / 2 + i * (s + gap), y = hsy - TUNE.heroSize / 2 - 14;
-      if (i < hero.hp) { ctx.fillStyle = '#ffffff'; ctx.fillRect(x, y, s, s); }
-      else { ctx.strokeStyle = 'rgba(255,255,255,0.35)'; ctx.lineWidth = 1; ctx.strokeRect(x + 0.5, y + 0.5, s - 1, s - 1); }
-    }
-  }
-
-  // --- region / beacon banner, top center ---
+  // --- big region / beacon banner ---
   const bn = game.banner;
   if (bn && bn.t < 3.2) {
     const a = clamp(bn.t / 0.4, 0, 1) * clamp((3.2 - bn.t) / 0.8, 0, 1);
@@ -686,18 +791,20 @@ function drawHud(off) {
     ctx.textBaseline = 'middle';
     ctx.globalAlpha = a;
     ctx.fillStyle = bn.color;
-    ctx.font = `600 ${bn.big ? 22 : 15}px ${FONT}`;
-    ctx.letterSpacing = bn.big ? '10px' : '6px';
-    ctx.fillText(bn.title.toUpperCase(), W / 2, 58);
+    ctx.font = `700 ${bn.big ? 30 : 17}px ${FONT}`;
+    ctx.letterSpacing = bn.big ? '14px' : '6px';
+    ctx.fillText(bn.title.toUpperCase(), W / 2, H * 0.2);
     ctx.letterSpacing = '0px';
     if (bn.sub) {
-      ctx.fillStyle = 'rgba(255,255,255,0.7)';
-      ctx.font = `300 13px ${FONT}`;
-      ctx.fillText(bn.sub, W / 2, 86);
+      ctx.fillStyle = 'rgba(210,225,255,0.75)';
+      ctx.font = `400 13px ${FONT}`;
+      ctx.fillText(bn.sub, W / 2, H * 0.2 + 32);
     }
     ctx.globalAlpha = 1;
   }
 
+  drawTopBar();
+  drawBars();
   drawMinimap();
 
   // --- control hints: keycaps near the hero that fade once used ---
@@ -718,24 +825,24 @@ function drawHud(off) {
   }
 
   if (game.flash > 0) {
-    ctx.fillStyle = `rgba(255,255,255,${game.flash * 0.35})`;
+    ctx.fillStyle = `rgba(220,240,255,${game.flash * 0.3})`;
     ctx.fillRect(0, 0, W, H);
   }
-  // red edge when hurt or dying
+  // magenta edge when hurt or dying
   const hurtA = game.state === 'dead' ? 1 : hero.hp < TUNE.maxHp ? clamp(hero.hurt - (TUNE.hurtTime - 0.5), 0, 0.5) * 2 : 0;
   if (hurtA > 0) {
     const g2 = ctx.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.3, W / 2, H / 2, Math.max(W, H) * 0.75);
-    g2.addColorStop(0, 'rgba(255,77,94,0)');
-    g2.addColorStop(1, `rgba(255,77,94,${hurtA * 0.35})`);
+    g2.addColorStop(0, 'rgba(255,61,139,0)');
+    g2.addColorStop(1, `rgba(255,61,139,${hurtA * 0.3})`);
     ctx.fillStyle = g2;
     ctx.fillRect(0, 0, W, H);
   }
   // fade to black and back around a respawn
   if (game.state === 'dead') {
     const a = clamp((game.stateTime - (TUNE.deathTime - 0.35)) / 0.35, 0, 1);
-    if (a > 0) { ctx.fillStyle = `rgba(0,0,0,${a})`; ctx.fillRect(0, 0, W, H); }
+    if (a > 0) { ctx.fillStyle = `rgba(6,10,20,${a})`; ctx.fillRect(0, 0, W, H); }
   } else if (game.stateTime < 0.3) {
-    ctx.fillStyle = `rgba(0,0,0,${1 - game.stateTime / 0.3})`;
+    ctx.fillStyle = `rgba(6,10,20,${1 - game.stateTime / 0.3})`;
     ctx.fillRect(0, 0, W, H);
   }
 }

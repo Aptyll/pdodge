@@ -20,14 +20,29 @@
 
 const TAU = Math.PI * 2;
 
-// Default look: solid circle with a soft halo.
-function drawBlob(ctx, x, y, r, color) {
-  ctx.fillStyle = color;
-  ctx.globalAlpha = 0.14;
-  ctx.beginPath(); ctx.arc(x, y, r * 2.1, 0, TAU); ctx.fill();
-  ctx.globalAlpha = 1;
-  ctx.beginPath(); ctx.arc(x, y, r, 0, TAU); ctx.fill();
+// Enemies collide as circles of radius p.r but are drawn as angular shards.
+
+function polyPath(ctx, x, y, r, sides, rot) {
+  ctx.beginPath();
+  for (let i = 0; i < sides; i++) {
+    const a = rot + (i / sides) * TAU;
+    const px = x + Math.cos(a) * r, py = y + Math.sin(a) * r;
+    if (i) ctx.lineTo(px, py); else ctx.moveTo(px, py);
+  }
+  ctx.closePath();
 }
+
+// Default look: a diamond with a faint halo, turned to face where it moves.
+function drawShard(ctx, x, y, r, color, rot = 0) {
+  ctx.fillStyle = color;
+  ctx.globalAlpha = 0.13;
+  polyPath(ctx, x, y, r * 2.2, 4, rot); ctx.fill();
+  ctx.globalAlpha = 1;
+  polyPath(ctx, x, y, r * 1.25, 4, rot); ctx.fill();
+}
+const drawBlob = drawShard;
+
+const heading = (p) => Math.atan2(p.vy, p.vx);
 
 const Behaviors = {
   // Plain circle. Straight lines, bounces off everything.
@@ -41,9 +56,10 @@ const Behaviors = {
       p.vx = Math.cos(angle) * speed;
       p.vy = Math.sin(angle) * speed;
     },
+    draw(ctx, p, color) { drawShard(ctx, p.x, p.y, p.r, color, heading(p)); },
   },
 
-  // Small circle with a tail. Fast, snakes along a wavy path.
+  // Small arrowhead with a tail. Fast, snakes along a wavy path.
   weave: {
     name: 'Weaver',
     hint: 'Fast, and never travels straight.',
@@ -63,20 +79,29 @@ const Behaviors = {
       p.vx = vx;
     },
     draw(ctx, p, color) {
-      const s = Math.hypot(p.vx, p.vy) || 1;
+      const s = Math.hypot(p.vx, p.vy) || 1, ux = p.vx / s, uy = p.vy / s;
       ctx.strokeStyle = color;
       ctx.lineCap = 'round';
-      ctx.lineWidth = p.r * 1.2;
+      ctx.lineWidth = p.r * 0.9;
       ctx.globalAlpha = 0.35;
       ctx.beginPath();
       ctx.moveTo(p.x, p.y);
-      ctx.lineTo(p.x - (p.vx / s) * 22, p.y - (p.vy / s) * 22);
+      ctx.lineTo(p.x - ux * 24, p.y - uy * 24);
       ctx.stroke();
-      drawBlob(ctx, p.x, p.y, p.r, color);
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = color;
+      const r = p.r * 1.8;
+      ctx.beginPath();
+      ctx.moveTo(p.x + ux * r, p.y + uy * r);
+      ctx.lineTo(p.x - ux * r * 0.6 - uy * r * 0.7, p.y - uy * r * 0.6 + ux * r * 0.7);
+      ctx.lineTo(p.x - ux * r * 0.2, p.y - uy * r * 0.2);
+      ctx.lineTo(p.x - ux * r * 0.6 + uy * r * 0.7, p.y - uy * r * 0.6 - ux * r * 0.7);
+      ctx.closePath();
+      ctx.fill();
     },
   },
 
-  // Soft body around a solid core. Drifts slowly, swells and shrinks.
+  // Hexagonal soft body around a solid core. Drifts slowly, swells and shrinks.
   pulse: {
     name: 'Bloom',
     hint: 'Slow, but swells to three times its size.',
@@ -94,17 +119,18 @@ const Behaviors = {
       p.r = p.baseR * (1 + swell * swell * 1.8);
     },
     draw(ctx, p, color) {
+      const rot = p.phase * 0.3;
       ctx.fillStyle = ctx.strokeStyle = color;
-      ctx.globalAlpha = 0.45;
-      ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, TAU); ctx.fill();
+      ctx.globalAlpha = 0.35;
+      polyPath(ctx, p.x, p.y, p.r * 1.1, 6, rot); ctx.fill();
       ctx.globalAlpha = 1;
       ctx.lineWidth = 1.5;
-      ctx.beginPath(); ctx.arc(p.x, p.y, p.r - 0.75, 0, TAU); ctx.stroke();
-      ctx.beginPath(); ctx.arc(p.x, p.y, p.baseR * 0.55, 0, TAU); ctx.fill();
+      polyPath(ctx, p.x, p.y, p.r * 1.1 - 0.75, 6, rot); ctx.stroke();
+      polyPath(ctx, p.x, p.y, p.baseR * 0.7, 4, -rot); ctx.fill();
     },
   },
 
-  // Circle with a pupil that watches the hero. Slowly homes in when in range.
+  // Square shard with a pupil that watches the hero. Slowly homes in when in range.
   seek: {
     name: 'Watcher',
     hint: 'Follows you once you get close.',
@@ -126,17 +152,14 @@ const Behaviors = {
       if (s > max) { p.vx *= max / s; p.vy *= max / s; }
     },
     draw(ctx, p, color) {
-      drawBlob(ctx, p.x, p.y, p.r, color);
-      ctx.fillStyle = '#000000';
-      ctx.globalAlpha = 0.8;
-      ctx.beginPath();
-      ctx.arc(p.x + p.lookX * p.r * 0.4, p.y + p.lookY * p.r * 0.4, p.r * 0.38, 0, TAU);
+      drawShard(ctx, p.x, p.y, p.r, color, Math.PI / 4);
+      ctx.fillStyle = '#0a1120';
+      polyPath(ctx, p.x + p.lookX * p.r * 0.45, p.y + p.lookY * p.r * 0.45, p.r * 0.45, 4, 0);
       ctx.fill();
-      ctx.globalAlpha = 1;
     },
   },
 
-  // Hollow ring. Sits still, then an outer ring closes in and it lunges at
+  // Hollow diamond. Sits still, then an outer ring closes in and it lunges at
   // where the hero was. Dodge sideways.
   charge: {
     name: 'Striker',
@@ -167,15 +190,16 @@ const Behaviors = {
       }
     },
     draw(ctx, p, color) {
-      drawBlob(ctx, p.x, p.y, p.r, color);
-      ctx.fillStyle = '#08080b';
-      ctx.beginPath(); ctx.arc(p.x, p.y, p.r * 0.45, 0, TAU); ctx.fill();
+      const rot = p.mode === 'lunge' ? heading(p) : Math.PI / 4;
+      drawShard(ctx, p.x, p.y, p.r, color, rot);
+      ctx.fillStyle = '#0a1120';
+      polyPath(ctx, p.x, p.y, p.r * 0.55, 4, rot); ctx.fill();
       if (p.mode === 'windup') {
         const t = p.timer / 0.7;                          // 1 -> 0
         ctx.strokeStyle = color;
         ctx.lineWidth = 1.5;
         ctx.globalAlpha = 1 - t * 0.6;
-        ctx.beginPath(); ctx.arc(p.x, p.y, p.r + 4 + t * 30, 0, TAU); ctx.stroke();
+        polyPath(ctx, p.x, p.y, p.r * 1.3 + 6 + t * 34, 4, rot); ctx.stroke();
         ctx.globalAlpha = 1;
       }
     },

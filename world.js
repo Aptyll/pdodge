@@ -6,8 +6,8 @@
 // void. Walls with gates separate Ember from its neighbours.
 //
 // Design rules this file encodes:
-//   * COLOR = PLACE. Every region has one hue. Enemies are drawn in the hue of
-//     the region they live in, and they never leave it.
+//   * COLOR = PLACE for the world: each region has its own crystal accent and
+//     backdrop tint. Enemies are always magenta and never leave their region.
 //   * Each region is home to one enemy kind (see behaviors.js).
 //   * Just inside each gate of an outer region there is a walled "pen"
 //     holding a couple of that region's enemies, so you can watch how they move from
@@ -29,13 +29,18 @@ const BEACON_RING = 150;      // enemies bounce off this circle around a beacon
 
 // `face` is the side of the region that touches Ember. `tier` scales enemy
 // speed the way the old level number did.
+// `color` is the region's crystal accent; `glow` tints the navy backdrop.
 const REGIONS = [
-  { id: 'ember',   name: 'Ember',   color: '#ff4d5e', glow: '#1e1013', kind: 'drift',  cell: [1, 1], tier: 2,  count: 34 },
-  { id: 'current', name: 'Current', color: '#3dd6f5', glow: '#0d1a1f', kind: 'weave',  cell: [0, 1], tier: 5,  count: 26, face: 'east'  },
-  { id: 'bloom',   name: 'Bloom',   color: '#a66bff', glow: '#161020', kind: 'pulse',  cell: [1, 0], tier: 7,  count: 24, face: 'south' },
-  { id: 'hunt',    name: 'Hunt',    color: '#ff9f43', glow: '#1f160d', kind: 'seek',   cell: [2, 1], tier: 9,  count: 16, face: 'west'  },
-  { id: 'storm',   name: 'Storm',   color: '#ffe14d', glow: '#1c1a0c', kind: 'charge', cell: [1, 2], tier: 11, count: 20, face: 'north' },
+  { id: 'ember',   name: 'Ember',   color: '#2fe0c0', glow: '#22345a', kind: 'drift',  cell: [1, 1], tier: 2,  count: 34 },
+  { id: 'current', name: 'Current', color: '#4aa8ff', glow: '#1b3160', kind: 'weave',  cell: [0, 1], tier: 5,  count: 26, face: 'east'  },
+  { id: 'bloom',   name: 'Bloom',   color: '#a98bff', glow: '#2b2b5e', kind: 'pulse',  cell: [1, 0], tier: 7,  count: 24, face: 'south' },
+  { id: 'hunt',    name: 'Hunt',    color: '#ffb648', glow: '#30304c', kind: 'seek',   cell: [2, 1], tier: 9,  count: 16, face: 'west'  },
+  { id: 'storm',   name: 'Storm',   color: '#d8f26a', glow: '#26364e', kind: 'charge', cell: [1, 2], tier: 11, count: 20, face: 'north' },
 ];
+
+// Enemies are all one hot magenta so danger always reads at a glance against
+// the cool navy and the region accents. Shape and motion tell kinds apart.
+const ENEMY_COLOR = '#ff3d8b';
 
 // Beacon positions as fractions of their region. The first Ember beacon is
 // where a new game starts.
@@ -79,19 +84,128 @@ function circleHitsRect(cx, cy, r, b) {
   return dx * dx + dy * dy < r * r;
 }
 
+// --- polygons ----------------------------------------------------------------
+// Every block is a convex polygon `pts` (clockwise on screen). x, y, w, h are
+// its bounding box, used by the spatial grid and the layout rules.
+
+function poly(pts, extra = {}) {
+  const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
+  const x = Math.min(...xs), y = Math.min(...ys);
+  return { ...extra, pts, x, y, w: Math.max(...xs) - x, h: Math.max(...ys) - y };
+}
+
+function rectPoly(b, extra = {}) {
+  return poly([[b.x, b.y], [b.x + b.w, b.y], [b.x + b.w, b.y + b.h], [b.x, b.y + b.h]], { ...b, ...extra });
+}
+
+function rotatedRect(cx, cy, w, h, ang) {
+  const c = Math.cos(ang), s = Math.sin(ang);
+  return poly([[-w / 2, -h / 2], [w / 2, -h / 2], [w / 2, h / 2], [-w / 2, h / 2]]
+    .map(([x, y]) => [cx + x * c - y * s, cy + x * s + y * c]));
+}
+
+// Region styles for turning a rectangle into an angular slab.
+const SHAPES = {
+  // tilted slab with one corner sheared off
+  slab(b, rng) {
+    const ang = (rng() < 0.5 ? -1 : 1) * (0.15 + rng() * 0.55);
+    const p = rotatedRect(b.x + b.w / 2, b.y + b.h / 2, b.w, b.h, ang);
+    const i = Math.floor(rng() * 4), a = p.pts[i], n = p.pts[(i + 1) % 4], pr = p.pts[(i + 3) % 4];
+    const k = 0.25 + rng() * 0.3;
+    const pts = p.pts.slice();
+    pts.splice(i, 1, lerpPt(a, pr, k), lerpPt(a, n, k));
+    return poly(pts);
+  },
+  tilt(b, rng) {
+    return rotatedRect(b.x + b.w / 2, b.y + b.h / 2, b.w, b.h, (rng() - 0.5) * 0.25);
+  },
+  shard(b, rng) {
+    return rotatedRect(b.x + b.w / 2, b.y + b.h / 2, b.w * (0.7 + rng() * 0.6), b.h, rng() * Math.PI);
+  },
+  chamfer(b) {
+    const c = Math.min(b.w, b.h) * 0.45;
+    const { x, y, w, h } = b;
+    return poly([[x + c, y], [x + w - c, y], [x + w, y + c], [x + w, y + h - c], [x + w - c, y + h], [x + c, y + h], [x, y + h - c], [x, y + c]]);
+  },
+  diamond(b, rng) {
+    return rotatedRect(b.x + b.w / 2, b.y + b.h / 2, b.w, b.h * (0.6 + rng() * 0.6), Math.PI / 4 + (rng() - 0.5) * 0.4);
+  },
+};
+function lerpPt(a, b, t) { return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]; }
+
+// Is a circle touching a convex polygon? Returns the push-out normal and
+// depth, or null.
+function circlePoly(cx, cy, r, b) {
+  if (cx + r < b.x || cx - r > b.x + b.w || cy + r < b.y || cy - r > b.y + b.h) return null;
+  const pts = b.pts, n = pts.length;
+  let inside = true, bestD = -Infinity, bnx = 0, bny = 0, cd2 = Infinity, cpx = 0, cpy = 0;
+  for (let i = 0; i < n; i++) {
+    const a = pts[i], c = pts[(i + 1) % n];
+    const ex = c[0] - a[0], ey = c[1] - a[1], len = Math.hypot(ex, ey) || 1;
+    const nx = ey / len, ny = -ex / len;                 // outward for clockwise points
+    const d = (cx - a[0]) * nx + (cy - a[1]) * ny;
+    if (d > 0) inside = false;
+    if (d > bestD) { bestD = d; bnx = nx; bny = ny; }
+    const t = Math.max(0, Math.min(1, ((cx - a[0]) * ex + (cy - a[1]) * ey) / (len * len)));
+    const px = a[0] + ex * t, py = a[1] + ey * t, d2 = (cx - px) ** 2 + (cy - py) ** 2;
+    if (d2 < cd2) { cd2 = d2; cpx = px; cpy = py; }
+  }
+  if (inside) return { nx: bnx, ny: bny, depth: r - bestD };
+  if (cd2 >= r * r) return null;
+  const d = Math.sqrt(cd2) || 1;
+  return { nx: (cx - cpx) / d, ny: (cy - cpy) / d, depth: r - d };
+}
+
+// Make sure points run clockwise on screen (y down), so edge normals point out.
+function clockwise(b) {
+  let area = 0;
+  const p = b.pts;
+  for (let i = 0; i < p.length; i++) {
+    const a = p[i], c = p[(i + 1) % p.length];
+    area += a[0] * c[1] - c[0] * a[1];
+  }
+  if (area < 0) p.reverse();
+  return b;
+}
+
+// Crystal clusters growing out of some of a block's longer edges.
+function growCrystals(b, rng) {
+  b.crystals = [];
+  if (b.void) return;
+  const p = b.pts;
+  for (let i = 0; i < p.length; i++) {
+    const a = p[i], c = p[(i + 1) % p.length];
+    const ex = c[0] - a[0], ey = c[1] - a[1], len = Math.hypot(ex, ey);
+    if (len < 90 || rng() > (b.pen ? 0 : 0.55)) continue;
+    const nx = ey / len, ny = -ex / len;
+    const at = 0.15 + rng() * 0.5, span = Math.min(0.35, 160 / len);
+    const n = 3 + Math.floor(rng() * 5);
+    for (let k = 0; k < n; k++) {
+      const t = at + (k / n) * span + (rng() - 0.5) * 0.03;
+      const size = 7 + rng() * 11 * (1 - Math.abs(k / n - 0.5));
+      b.crystals.push({
+        x: a[0] + ex * t, y: a[1] + ey * t,
+        ang: Math.atan2(ny, nx) + (rng() - 0.5) * 1.1,
+        size,
+      });
+    }
+  }
+}
+
 // --- region detail generators ----------------------------------------------
 // Each takes (rng, rect, fits) and returns blocks. `fits(block)` says whether
 // a block avoids safe zones (gates, beacons, pens).
 
 function scatterBlocks(rng, rect, n, fits, opt = {}) {
-  const { minLong = 140, maxLong = 520, minThick = 50, maxThick = 100, gap = 80 } = opt;
+  const { minLong = 140, maxLong = 520, minThick = 50, maxThick = 100, gap = 80, shape = null } = opt;
   const out = [];
   for (let i = 0, tries = 0; i < n && tries < n * 40; tries++) {
     const long = minLong + rng() * (maxLong - minLong), thick = minThick + rng() * (maxThick - minThick);
     const horiz = rng() < 0.5;
-    const b = { w: horiz ? long : thick, h: horiz ? thick : long };
+    let b = { w: horiz ? long : thick, h: horiz ? thick : long };
     b.x = rect.x + rng() * (rect.w - b.w);
     b.y = rect.y + rng() * (rect.h - b.h);
+    if (shape) b = shape(b, rng);
     if (!fits(b) || out.some(o => rectsOverlap(b, o, gap))) continue;
     out.push(b);
     i++;
@@ -107,7 +221,7 @@ function riverBanks(rng, rect, fits) {
     let x = rect.x + rng() * 300;
     while (x < rect.x + rect.w - 200) {
       const len = 420 + rng() * 700;
-      const b = { x, y, w: Math.min(len, rect.x + rect.w - x), h: 44 };
+      const b = SHAPES.tilt({ x, y, w: Math.min(len, rect.x + rect.w - x), h: 44 }, rng);
       if (fits(b)) out.push(b);
       x += len + 240 + rng() * 260;
     }
@@ -123,7 +237,7 @@ function stoneClusters(rng, rect, fits) {
     const n = 3 + Math.floor(rng() * 3);
     for (let i = 0, tries = 0; i < n && tries < 40; tries++) {
       const s = 50 + rng() * 70, a = rng() * TAU, d = rng() * 200;
-      const b = { x: cx + Math.cos(a) * d - s / 2, y: cy + Math.sin(a) * d - s / 2, w: s, h: s };
+      const b = SHAPES.shard({ x: cx + Math.cos(a) * d - s / 2, y: cy + Math.sin(a) * d - s / 2, w: s, h: s }, rng);
       if (!fits(b) || out.some(o => rectsOverlap(b, o, 46))) continue;
       out.push(b);
       i++;
@@ -160,11 +274,11 @@ function maze(rng, rect, fits) {
   for (let j = 0; j < n; j++) {
     for (let i = 0; i < n; i++) {
       if (i < n - 1 && east[id(i, j)] && rng() > 0.3) {
-        const b = { x: rect.x + (i + 1) * cell - t / 2, y: rect.y + j * cell - t / 2, w: t, h: cell + t };
+        const b = SHAPES.chamfer({ x: rect.x + (i + 1) * cell - t / 2, y: rect.y + j * cell - t / 2, w: t, h: cell + t });
         if (fits(b)) out.push(b);
       }
       if (j < n - 1 && south[id(i, j)] && rng() > 0.3) {
-        const b = { x: rect.x + i * cell - t / 2, y: rect.y + (j + 1) * cell - t / 2, w: cell + t, h: t };
+        const b = SHAPES.chamfer({ x: rect.x + i * cell - t / 2, y: rect.y + (j + 1) * cell - t / 2, w: cell + t, h: t });
         if (fits(b)) out.push(b);
       }
     }
@@ -177,7 +291,7 @@ function pillars(rng, rect, fits) {
   const out = [];
   for (let i = 0, tries = 0; i < 34 && tries < 1500; tries++) {
     const s = 60 + rng() * 60;
-    const b = { x: rect.x + rng() * (rect.w - s), y: rect.y + rng() * (rect.h - s), w: s, h: s };
+    const b = SHAPES.diamond({ x: rect.x + rng() * (rect.w - s), y: rect.y + rng() * (rect.h - s), w: s, h: s }, rng);
     if (!fits(b) || out.some(o => rectsOverlap(b, o, 240))) continue;
     out.push(b);
     i++;
@@ -186,7 +300,7 @@ function pillars(rng, rect, fits) {
 }
 
 const DETAIL = {
-  ember:   (rng, rect, fits) => scatterBlocks(rng, rect, 26, fits),
+  ember:   (rng, rect, fits) => scatterBlocks(rng, rect, 24, fits, { minLong: 220, maxLong: 620, minThick: 90, maxThick: 200, gap: 110, shape: SHAPES.slab }),
   current: riverBanks,
   bloom:   stoneClusters,
   hunt:    maze,
@@ -300,14 +414,21 @@ function buildWorld() {
     blocks.push(...DETAIL[r.id](rng, inner, fits));
   }
 
+  // everything becomes a clockwise polygon with crystals on it
+  for (let i = 0; i < blocks.length; i++) {
+    if (!blocks[i].pts) blocks[i] = rectPoly(blocks[i]);
+    clockwise(blocks[i]);
+    growCrystals(blocks[i], rng);
+  }
+
   const grid = makeGrid(blocks);
-  const hitsBlock = (x, y, r) => grid.query(x - r, y - r, x + r, y + r).some(b => circleHitsRect(x, y, r, b));
+  const hitsBlock = (x, y, r) => grid.query(x - r, y - r, x + r, y + r).some(b => circlePoly(x, y, r, b));
 
   // enemies: each lives inside its region (or pen) and is drawn in its color
   function spawn(r, bounds, avoidSafe) {
     const behavior = Behaviors[r.kind];
     for (let tries = 0; tries < 60; tries++) {
-      const p = { type: r.kind, behavior, region: r, color: r.color, bounds, x: 0, y: 0, vx: 0, vy: 0, r: 8 };
+      const p = { type: r.kind, behavior, region: r, color: ENEMY_COLOR, bounds, x: 0, y: 0, vx: 0, vy: 0, r: 8 };
       behavior.spawn(p, rng, r.tier);
       p.x = bounds.x + p.r + rng() * (bounds.w - p.r * 2);
       p.y = bounds.y + p.r + rng() * (bounds.h - p.r * 2);
