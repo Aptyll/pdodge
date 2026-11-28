@@ -1,25 +1,21 @@
 // ---------------------------------------------------------------------------
-// Zones, particle behaviors and the level recipe.
+// Enemy behaviors.
 //
 // Design rules this file encodes:
-//   * COLOR = PLACE. Every zone has exactly one hue and every particle in the
-//     zone is drawn in it. Color tells you where you are, never what a
-//     particle does.
-//   * SHAPE + MOTION = KIND. Particle types differ by silhouette (tail,
-//     pupil, hollow core, soft body) and by how they move.
-//   * Each zone introduces one new kind, shown in an in-world intro scene,
-//     then mixes it with everything met before.
+//   * COLOR = PLACE. Enemies are drawn in the hue of the region they live in
+//     (see world.js). Color tells you where you are, never what an enemy does.
+//   * SHAPE + MOTION = KIND. Enemy types differ by silhouette (tail, pupil,
+//     hollow core, soft body) and by how they move.
 //
 // A behavior is a plain object:
-//   name, hint            shown in the intro scene for the kind
-//   stage(p, rng)         optional, tweak the particle staged for the intro scene
-//   density               how many of these a "unit" of difficulty spawns
-//   spawn(p, rng, level)  set p.r, p.vx, p.vy (and any custom fields)
+//   name, hint            what the kind is called and how it behaves
+//   spawn(p, rng, tier)   set p.r, p.vx, p.vy (and any custom fields);
+//                         tier is the home region's difficulty
 //   update(p, dt, game)   optional, runs every frame before movement.
 //                         game.hero = {x, y, vx, vy}
 //   draw(ctx, p, color)   optional, replaces the default glowing circle
 //
-// To add a new enemy: add a behavior here, then add a zone that introduces it.
+// To add a new enemy: add a behavior here, then give it a home region in world.js.
 // ---------------------------------------------------------------------------
 
 const TAU = Math.PI * 2;
@@ -38,10 +34,9 @@ const Behaviors = {
   drift: {
     name: 'Drifter',
     hint: 'Moves in straight lines. Bounces off everything.',
-    density: 3,
-    spawn(p, rng, level) {
+    spawn(p, rng, tier) {
       const angle = rng() * TAU;
-      const speed = 70 + rng() * (90 + level * 6);
+      const speed = 70 + rng() * (90 + tier * 6);
       p.r = 6 + rng() * 9;
       p.vx = Math.cos(angle) * speed;
       p.vy = Math.sin(angle) * speed;
@@ -52,9 +47,8 @@ const Behaviors = {
   weave: {
     name: 'Weaver',
     hint: 'Fast, and never travels straight.',
-    density: 1.2,
-    spawn(p, rng, level) {
-      const angle = rng() * TAU, speed = 170 + rng() * 60 + level * 4;
+    spawn(p, rng, tier) {
+      const angle = rng() * TAU, speed = 170 + rng() * 60 + tier * 4;
       p.r = 5;
       p.phase = rng() * TAU;
       p.vx = Math.cos(angle) * speed;
@@ -86,7 +80,6 @@ const Behaviors = {
   pulse: {
     name: 'Bloom',
     hint: 'Slow, but swells to three times its size.',
-    density: 1,
     spawn(p, rng) {
       const angle = rng() * TAU, speed = 30 + rng() * 40;
       p.baseR = 9 + rng() * 5;
@@ -115,7 +108,6 @@ const Behaviors = {
   seek: {
     name: 'Watcher',
     hint: 'Follows you once you get close.',
-    density: 0.6,
     spawn(p, rng) {
       const angle = rng() * TAU;
       p.r = 9;
@@ -149,14 +141,12 @@ const Behaviors = {
   charge: {
     name: 'Striker',
     hint: 'Waits, winds up, then lunges. Sidestep it.',
-    density: 0.6,
     spawn(p, rng) {
       p.r = 10;
       p.vx = 0; p.vy = 0;
       p.mode = 'idle';            // idle -> windup -> lunge -> idle
       p.timer = rng() * 1.5;
     },
-    stage(p) { p.timer = 0; },   // in its intro, wind up straight away
     update(p, dt, game) {
       p.timer -= dt;
       if (p.mode === 'idle') {
@@ -191,41 +181,3 @@ const Behaviors = {
     },
   },
 };
-
-// One hue per zone. `glow` is the same hue, almost black, used to tint the
-// background. `introduces` is the particle kind this zone teaches.
-const ZONES = [
-  { name: 'Ember',   color: '#ff4d5e', glow: '#1e1013', introduces: 'drift'  },
-  { name: 'Current', color: '#3dd6f5', glow: '#0d1a1f', introduces: 'weave'  },
-  { name: 'Bloom',   color: '#a66bff', glow: '#161020', introduces: 'pulse'  },
-  { name: 'Hunt',    color: '#ff9f43', glow: '#1f160d', introduces: 'seek'   },
-  { name: 'Storm',   color: '#ffe14d', glow: '#1c1a0c', introduces: 'charge' },
-];
-const LEVELS_PER_ZONE = 3;
-
-// What a level contains. Layout itself is generated from a seed in game.js,
-// so the same level number is always the same world.
-function levelSpec(level) {
-  const zoneIndex = Math.floor((level - 1) / LEVELS_PER_ZONE);
-  const tier = (level - 1) % LEVELS_PER_ZONE;
-  const loop = Math.floor(zoneIndex / ZONES.length);    // after the last zone, cycle
-  const zone = ZONES[zoneIndex % ZONES.length];
-  const unlocked = (loop > 0 ? ZONES : ZONES.slice(0, zoneIndex + 1)).map(z => z.introduces);
-
-  const enemies = unlocked.map((type) => {
-    // the zone's own kind dominates; older kinds are a supporting cast
-    const unit = type === zone.introduces
-      ? 8 + tier * 3 + zoneIndex
-      : 2 + tier + Math.floor(zoneIndex / 2);
-    return { type, count: Math.round(unit * Behaviors[type].density) };
-  });
-
-  return {
-    zone, tier, tiers: LEVELS_PER_ZONE,
-    intro: tier === 0 && loop === 0 ? zone.introduces : null,
-    width: 2000 + level * 150,
-    height: 1300 + level * 90,
-    blocks: 10 + level * 2,
-    enemies,
-  };
-}
