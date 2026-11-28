@@ -1,6 +1,6 @@
 // ---------------------------------------------------------------------------
 // Pause menu: Esc (or the button in the corner) freezes the game and opens a
-// menu with Resume, Restart level and volume sliders.
+// menu with Resume, Restart (or Respawn) and volume sliders.
 //
 // While paused, game.js skips update() entirely (see frame()), so the
 // simulation, any timers and input all stop; only rendering continues behind
@@ -13,6 +13,7 @@
 //   PauseMenu.paused             true while the menu is open
 //   PauseMenu.pause() / resume() / toggle() / restart()
 //   PauseMenu.hooks.restart()    what Restart does
+//   PauseMenu.hooks.restartLabel() text for that button and its help line
 //   PauseMenu.hooks.status()     one line of text under PAUSED ('' hides it)
 //   PauseMenu.hooks.accent()     CSS color for the title and sliders
 //   PauseMenu.hooks.onPause() / onResume()
@@ -110,7 +111,7 @@
     <h2 class="pd-title" id="pd-title">PAUSED</h2>
     <p class="pd-sub" data-sub></p>
     <button class="pd-btn" data-action="resume" type="button">Resume <kbd>ESC</kbd></button>
-    <button class="pd-btn" data-action="restart" type="button">Restart <kbd>R</kbd></button>
+    <button class="pd-btn" data-action="restart" type="button"><span data-restart-label>Restart</span> <kbd>R</kbd></button>
     <div class="pd-section">VOLUME</div>
     <div class="pd-row">
       <label for="pd-music">Music</label><output data-out="music"></output>
@@ -123,7 +124,7 @@
     <div class="pd-help">
       <kbd>WASD / ARROWS</kbd><span>Move</span>
       <kbd>SPACE / SHIFT</kbd><span>Dash</span>
-      <kbd>R</kbd><span>Restart</span>
+      <kbd>R</kbd><span data-restart-label>Restart</span>
       <kbd>ESC</kbd><span>Pause</span>
     </div>
   </div>`;
@@ -150,10 +151,19 @@
   const sliders = [...overlay.querySelectorAll('input[data-setting]')];
   const settings = window.GameSettings;
 
-  // Glue for the current level-based game. Replace these when the game changes.
+  // Glue between the menu and the game. It feature-detects so it works with
+  // both the level-based game and the open-world rework (no levels; R queues
+  // a respawn at the last beacon). Once one structure is settled, these can
+  // be trimmed to just that one.
+  const isOpenWorld = () => typeof buildLevel !== 'function' && typeof respawnQueued !== 'undefined';
   const hooks = {
-    restart() { buildLevel(game.level); },
+    restart() {
+      if (isOpenWorld()) respawnQueued = true;          // applied on the first frame after resume
+      else buildLevel(game.level);
+    },
+    restartLabel() { return isOpenWorld() ? 'Respawn at beacon' : 'Restart level'; },
     status() {
+      if (isOpenWorld()) return game.region ? game.region.name : '';
       const parts = [`Level ${game.level}`];
       if (game.zone) parts.push(`${game.zone.name} ${game.tier + 1}/${game.tiers}`);
       if (bests[game.level] !== undefined) parts.push(`Best ${bests[game.level].toFixed(2)}s`);
@@ -161,7 +171,7 @@
     },
     accent() { return game.zone ? game.zone.color : '#ffffff'; },
     onPause() { game.shake = 0; },               // a frozen screen shake would jitter under the menu
-    onResume() { dashQueued = false; restartQueued = false; },
+    onResume() { dashQueued = false; },          // drop a dash queued just before pausing
   };
 
   function callHook(name, fallback) {
@@ -205,6 +215,8 @@
     const status = callHook('status', '');
     sub.textContent = status;
     sub.style.visibility = status ? 'visible' : 'hidden';
+    const label = callHook('restartLabel', 'Restart');
+    for (const el of overlay.querySelectorAll('[data-restart-label]')) el.textContent = label;
     for (const s of sliders) showSlider(s);
   }
 
