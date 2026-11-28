@@ -395,6 +395,8 @@ function update(dt) {
     game.cam.x = lerp(game.cam.x, tx, k);
     game.cam.y = lerp(game.cam.y, ty, k);
   }
+
+  if (window.Bow) Bow.update(dt);         // bow, arrows and the class animation (bow.js)
 }
 
 // --- render ----------------------------------------------------------------
@@ -569,9 +571,9 @@ function drawWorld(off) {
     else drawShard(ctx, p.x, p.y, p.r, p.color);
   }
 
-  // dash trail: fading teal sparks
+  // dash trail: fading teal sparks (the classes in player.js draw their own)
   ctx.fillStyle = HUD_TEAL;
-  for (const tr of game.trail) {
+  if (!window.Heroes) for (const tr of game.trail) {
     const s = 3 + (tr.life / 0.3) * 6;
     ctx.globalAlpha = (tr.life / 0.3) * 0.5;
     ctx.save();
@@ -597,6 +599,8 @@ function drawWorld(off) {
       accent: game.region.color,
     });
   }
+
+  if (window.Bow) Bow.drawWorld(ctx);     // arrows
 
   // fragments
   for (const f of game.fx) {
@@ -852,6 +856,8 @@ function render() {
   drawBackground(off);
   drawWorld(off);
   drawHud(off);
+  if (window.Bow) Bow.drawHud(ctx, off);                // reticle and aim guide
+  if (window.ClassSelect) ClassSelect.render(ctx);      // class select overlay
 }
 
 // --- main loop -------------------------------------------------------------
@@ -863,6 +869,7 @@ function frame(now) {
   last = now;
   // pause.js freezes the simulation; rendering continues under the menu
   if (window.PauseMenu && PauseMenu.paused) dt = 0;
+  if (window.ClassSelect && ClassSelect.active) dt = 0;   // frozen behind the class select
   // fixed sub-steps keep collisions solid at low frame rates
   while (dt > 0) {
     const step = Math.min(dt, 1 / 120);
